@@ -39,7 +39,7 @@ Grant **All files access** in the Library tab so the folder is visible in Docume
 
 ## Phone workflow
 
-1. **Get** — paste a link (or press Enter) to preview it: thumbnail, title, duration and the estimated download size. Pick the quality, then enable section-only mode and drag the two timeline handles. Numeric start/end fields accept digits without separators (for example `1234` becomes `00:12:34).
+1. **Get** — paste a link (or press Enter) to preview it: thumbnail, title, duration and the estimated download size. Pick the quality, then enable section-only mode and drag the two timeline handles. Numeric start/end fields accept digits without separators (for example `1234` becomes `00:12:34`).
 2. **Studio** — choose the clip, set the range, crop, choose audio, enable the contact sheet, add scene/character/action labels, process.
 3. **Library** — open or share results, tap **Claude brief**, then point Claude Code at the library folder.
 
