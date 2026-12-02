@@ -201,7 +201,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setProgress(value: Float) {
+    private fun updateProgress(value: Float) {
         runOnUiThread { progress = value.coerceIn(0f, 1f) }
     }
 
@@ -280,7 +280,7 @@ class MainActivity : ComponentActivity() {
                 quality,
                 section?.first,
                 section?.second,
-                ::setProgress,
+                ::updateProgress,
                 ::downloadLine,
             )
             val file = outcome.file
@@ -376,7 +376,7 @@ class MainActivity : ComponentActivity() {
             action = actionField.trim(),
         )
         launchJob {
-            val result = Engine.edit(this@MainActivity, request, ::log, ::setProgress)
+            val result = Engine.edit(this@MainActivity, request, ::log, ::updateProgress)
             val video = result.video
                 ?: throw IllegalStateException("FFmpeg did not produce a clip — see the log")
             buildString {
