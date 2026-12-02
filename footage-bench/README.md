@@ -45,6 +45,8 @@ Grant **All files access** in the Library tab so the folder is visible in Docume
 
 Tap the preview thumbnail to check the footage. The player has a picture-in-picture button (or just swipe home on Android 12+), so it keeps playing while you set up the edit.
 
+The engine checks for the latest yt-dlp **nightly** extractor update when it starts (the recommended channel for regular yt-dlp users). If the device is offline or the update server is unavailable, the app continues with its bundled/current version; use the **yt-dlp** action to check again manually.
+
 Section downloads are staged in a private temporary folder and only moved into the library after a non-empty video file is verified. Fragment concurrency and FFmpeg filter threads are limited to reduce memory pressure on lower-RAM phones. This is a stability improvement, not a substitute for real-device stress testing.
 
 Example manifest (`10_Claude_Reports_and_Manifests/*.json`):
