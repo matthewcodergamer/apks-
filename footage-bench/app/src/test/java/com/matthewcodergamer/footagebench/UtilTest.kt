@@ -17,6 +17,15 @@ class UtilTest {
     }
 
     @Test
+    fun formatsNumericTimestampInputWithoutSeparators() {
+        assertEquals("00:00:07", Util.formatTimestampDigits("7"))
+        assertEquals("00:12:34", Util.formatTimestampDigits("1234"))
+        assertEquals("12:34:56", Util.formatTimestampDigits("123456"))
+        assertEquals("", Util.formatTimestampDigits(""))
+        assertEquals("00:00:08", Util.formatTimestampDigits("00:00:08"))
+    }
+
+    @Test
     fun formatsClocks() {
         assertEquals("01:02:03", Util.clock(3723.9))
         assertEquals("01:02:03.500", Util.longClock(3723.5))
