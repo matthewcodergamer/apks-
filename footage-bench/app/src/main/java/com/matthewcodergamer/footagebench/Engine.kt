@@ -22,6 +22,12 @@ enum class Quality(val label: String, val selector: String, val capHeight: Int?)
     HD("720p", "bv*[height<=720]+ba/b[height<=720]", 720),
 }
 
+enum class DownloadMode(val label: String, val description: String) {
+    VIDEO_AUDIO("Video + audio", "A normal playable video"),
+    VIDEO_ONLY("Video only", "No audio track"),
+    AUDIO_ONLY("Audio only", "MP3 audio, no video"),
+}
+
 data class Paths(
     val root: File,
     val sources: File,
@@ -318,6 +324,8 @@ object Engine {
         context: Context,
         url: String,
         quality: Quality,
+        mode: DownloadMode,
+        requestedName: String,
         startSec: Double?,
         endSec: Double?,
         onProgress: (Float) -> Unit,
@@ -329,19 +337,32 @@ object Engine {
             require(startSec >= 0.0 && endSec > startSec) { "Invalid section range" }
         }
 
-        val sources = paths(context).sources
-        // Stage each job privately. A failed/cancelled section must never be mistaken
-        // for a completed download or expose a half-written file in the library.
-        val staging = File(sources, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
+        val p = paths(context)
+        val destinationDir = if (mode == DownloadMode.AUDIO_ONLY) p.audio else p.sources
+        val safeName = Util.slug(requestedName.substringBeforeLast('.', requestedName)).take(80)
+        val staging = File(destinationDir, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
         check(staging.mkdirs()) { "Could not create a temporary download folder" }
         try {
             val request = YoutubeDLRequest(url.trim())
-            request.addOption("-f", quality.selector)
-            request.addOption("--merge-output-format", "mp4/mkv")
-            request.addOption("-o", File(staging, "%(title).80B [%(id)s].%(ext)s").absolutePath)
+            val selector = when (mode) {
+                DownloadMode.VIDEO_AUDIO -> quality.selector
+                DownloadMode.VIDEO_ONLY -> when (quality) {
+                    Quality.BEST -> "bv"
+                    else -> "bv[height<=${quality.capHeight}]"
+                }
+                DownloadMode.AUDIO_ONLY -> "ba"
+            }
+            request.addOption("-f", selector)
+            if (mode == DownloadMode.VIDEO_AUDIO) {
+                request.addOption("--merge-output-format", "mp4/mkv")
+            } else if (mode == DownloadMode.AUDIO_ONLY) {
+                request.addOption("-x")
+                request.addOption("--audio-format", "mp3")
+                request.addOption("--audio-quality", "0")
+            }
+            request.addOption("-o", File(staging, "$safeName.%(ext)s").absolutePath)
             request.addOption("--no-playlist")
             request.addOption("--no-mtime")
-            request.addOption("--write-info-json")
             request.addOption("--no-simulate")
             request.addOption("--no-overwrites")
             request.addOption("--retries", "3")
@@ -351,46 +372,42 @@ object Engine {
             request.addOption("--print", "after_move:filepath")
             if (startSec != null && endSec != null) {
                 request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
-                // Avoid a full re-encode at every cut on low-memory phones. The cut
-                // may land on the nearest keyframe, but downloads stay much lighter.
             }
 
-            onLine(if (startSec != null) "Downloading selected section with low-memory settings…" else "Downloading with low-memory settings…")
+            val scopeLabel = if (startSec == null) "full video" else "selected section"
+            onLine("Downloading $scopeLabel as ${mode.label.lowercase(Locale.US)}…")
             val response = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
                 onProgress((percent / 100f).coerceIn(0f, 1f))
                 if (!line.isNullOrBlank()) onLine(line)
             }
 
+            val allowedExtensions = when (mode) {
+                DownloadMode.AUDIO_ONLY -> setOf("mp3", "m4a", "aac", "wav", "opus", "ogg", "flac")
+                else -> VIDEO_EXTS
+            }
             val printed = response.out.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .lastOrNull { candidate ->
                     val file = File(candidate)
-                    file.isFile && file.length() > 0L && file.extension.lowercase(Locale.US) in VIDEO_EXTS
+                    file.isFile && file.length() > 0L &&
+                        file.extension.lowercase(Locale.US) in allowedExtensions
                 }
             val downloaded = printed?.let(::File) ?: staging.walkTopDown()
-                .filter { it.isFile && it.length() > 0L && it.extension.lowercase(Locale.US) in VIDEO_EXTS }
+                .filter { it.isFile && it.length() > 0L &&
+                    it.extension.lowercase(Locale.US) in allowedExtensions }
                 .maxByOrNull { it.lastModified() }
-                ?: throw IllegalStateException("yt-dlp finished without producing a video file")
-            val destination = Util.uniqueFile(sources, downloaded.name)
+                ?: throw IllegalStateException(
+                    "yt-dlp finished without producing the requested ${mode.label.lowercase(Locale.US)} file"
+                )
+            val destination = Util.uniqueFile(destinationDir, "$safeName.${downloaded.extension}")
             if (!downloaded.renameTo(destination)) {
                 downloaded.copyTo(destination, overwrite = false)
                 downloaded.delete()
             }
             if (!destination.isFile || destination.length() <= 0L) {
                 destination.delete()
-                throw IllegalStateException("Downloaded video could not be saved")
-            }
-            // Keep yt-dlp's metadata sidecar beside the finished source when present.
-            val metadata = File(downloaded.absolutePath + ".info.json")
-            if (metadata.isFile) {
-                val metadataDestination = File(destination.absolutePath + ".info.json")
-                runCatching {
-                    if (!metadata.renameTo(metadataDestination)) {
-                        metadata.copyTo(metadataDestination, overwrite = false)
-                        metadata.delete()
-                    }
-                }.onFailure { onLine("Metadata sidecar could not be moved: ${it.message}") }
+                throw IllegalStateException("Downloaded file could not be saved")
             }
             onProgress(1f)
             DownloadOutcome(destination, response.out)
@@ -422,13 +439,16 @@ object Engine {
         quality: Quality,
         startSec: Double?,
         endSec: Double?,
+        mode: DownloadMode,
     ) = withContext(Dispatchers.IO) {
         val p = paths(context)
-        val info = probe(context, file)
+        val isAudio = mode == DownloadMode.AUDIO_ONLY
+        val info = if (isAudio) null else probe(context, file)
         val json = JSONObject()
-            .put("type", "download")
+            .put("type", if (isAudio) "audio_download" else "download")
             .put("source_url", url)
             .put("requested_quality", quality.label)
+            .put("download_mode", mode.name)
             .put("clip_file", Util.relative(p.root, file))
             .put("width", info?.width ?: 0)
             .put("height", info?.height ?: 0)
