@@ -899,6 +899,9 @@ class MainActivity : ComponentActivity() {
                             val startSeconds = Util.parseTime(sectionStart)?.coerceIn(0.0, sourceDuration) ?: 0.0
                             val endSeconds = Util.parseTime(sectionEnd)?.coerceIn(0.0, sourceDuration)
                                 ?: sourceDuration
+                            val sliderMax = sourceDuration.toFloat().coerceAtLeast(0.02f)
+                            val sliderStart = startSeconds.toFloat().coerceIn(0f, sliderMax - 0.01f)
+                            val sliderEnd = endSeconds.toFloat().coerceIn(sliderStart + 0.01f, sliderMax)
                             if (sourceDuration > 0.0) {
                                 Text(
                                     "Drag either handle to set your section boundaries",
@@ -906,13 +909,12 @@ class MainActivity : ComponentActivity() {
                                     fontSize = 12.sp,
                                 )
                                 RangeSlider(
-                                    value = startSeconds.toFloat().coerceAtMost(endSeconds.toFloat())..
-                                        endSeconds.toFloat().coerceAtLeast(startSeconds.toFloat()),
+                                    value = sliderStart..sliderEnd,
                                     onValueChange = { selected ->
                                         sectionStart = Util.shortClock(selected.start.toDouble())
                                         sectionEnd = Util.shortClock(selected.endInclusive.toDouble())
                                     },
-                                    valueRange = 0f..sourceDuration.toFloat().coerceAtLeast(0.01f),
+                                    valueRange = 0f..sliderMax,
                                     enabled = !busy,
                                 )
                             } else {
