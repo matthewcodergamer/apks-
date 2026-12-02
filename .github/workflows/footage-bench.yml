@@ -1,0 +1,94 @@
+name: Build Footage Bench APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'footage-bench/**'
+      - '.github/workflows/footage-bench.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: footagebench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install platform and build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Unit tests
+        run: gradle -p footage-bench :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build release APK
+        run: gradle -p footage-bench :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Sign APK
+        env:
+          KEY_ALIAS: footagebench
+          KS_PASS: footagebench
+          KEY_PASS: footagebench
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          UNSIGNED="footage-bench/app/build/outputs/apk/release/app-release-unsigned.apk"
+          test -s "$UNSIGNED"
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign \
+            --ks "footage-bench/signing/footagebench.jks" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --out FootageBench.apk \
+            "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs FootageBench.apk
+          ls -lh FootageBench.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootageBench-apk
+          path: FootageBench.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish Footage Bench release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: footage-bench-latest
+          name: Footage Bench — latest APK
+          make_latest: false
+          body: |
+            Android 8+ · arm64 (Samsung Galaxy A05).
+
+            Download **FootageBench.apk** and install it. Android will ask you to allow installs from this source the first time.
+
+            Build: `${{ github.sha }}`
+          files: FootageBench.apk
+          overwrite_files: true

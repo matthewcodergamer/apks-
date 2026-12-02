@@ -1,0 +1,181 @@
+package com.matthewcodergamer.footagebench
+
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToLong
+
+enum class CropPreset(val label: String) {
+    OFF("Off"),
+    PORTRAIT("9:16"),
+    SQUARE("1:1"),
+    LANDSCAPE("16:9"),
+    CUSTOM("Custom"),
+}
+
+enum class AudioMode(val label: String) {
+    NONE("Off"),
+    AAC("AAC 192k"),
+    WAV("WAV 48k"),
+}
+
+data class CropRect(val w: Int, val h: Int, val x: Int, val y: Int)
+
+/** Pure helpers. Kept free of Android imports so they run in JVM unit tests. */
+object Util {
+
+    fun parseTime(input: String): Double? {
+        val s = input.trim().lowercase(Locale.US)
+        if (s.isEmpty()) return null
+        if (s.matches(Regex("^\\d+(?:\\.\\d+)?$"))) return s.toDoubleOrNull()
+        if (s.contains(":")) {
+            val parts = s.split(":")
+            if (parts.size !in 2..3) return null
+            val nums = parts.map { it.toDoubleOrNull() ?: return null }
+            return when (nums.size) {
+                2 -> nums[0] * 60.0 + nums[1]
+                else -> nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]
+            }
+        }
+        val m = Regex("^(?:(\\d+(?:\\.\\d+)?)h)?(?:(\\d+(?:\\.\\d+)?)m)?(?:(\\d+(?:\\.\\d+)?)s)?$")
+            .matchEntire(s) ?: return null
+        if (m.value.isEmpty()) return null
+        val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+        val min = m.groupValues[2].toDoubleOrNull() ?: 0.0
+        val sec = m.groupValues[3].toDoubleOrNull() ?: 0.0
+        return h * 3600.0 + min * 60.0 + sec
+    }
+
+    /** HH:MM:SS used by yt-dlp sections and filenames. */
+    fun clock(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0)
+        return String.format(
+            Locale.US, "%02d:%02d:%02d",
+            total / 3600, (total % 3600) / 60, total % 60,
+        )
+    }
+
+    fun longClock(seconds: Double): String {
+        val totalMs = (seconds * 1000.0).roundToLong().coerceAtLeast(0)
+        val ms = totalMs % 1000
+        val total = totalMs / 1000
+        return String.format(
+            Locale.US, "%02d:%02d:%02d.%03d",
+            total / 3600, (total % 3600) / 60, total % 60, ms,
+        )
+    }
+
+    fun shortClock(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0)
+        return String.format(
+            Locale.US, "%02d:%02d:%02d",
+            total / 3600, (total % 3600) / 60, total % 60,
+        )
+    }
+
+    fun stamp(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0)
+        return String.format(
+            Locale.US, "%02d%02d%02d",
+            total / 3600, (total % 3600) / 60, total % 60,
+        )
+    }
+
+    fun parseFfmpegTime(line: String): Double? {
+        val m = Regex("time=(-?\\d+):(\\d+):(\\d+(?:\\.\\d+)?)").find(line) ?: return null
+        val h = m.groupValues[1].toDoubleOrNull() ?: return null
+        val min = m.groupValues[2].toDoubleOrNull() ?: return null
+        val sec = m.groupValues[3].toDoubleOrNull() ?: return null
+        return (h * 3600.0 + min * 60.0 + sec).coerceAtLeast(0.0)
+    }
+
+    fun slug(name: String): String {
+        val cleaned = name
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('.', '_', '-')
+            .take(80)
+        return cleaned.ifBlank { "clip" }
+    }
+
+    fun bytes(size: Long): String {
+        if (size < 1024) return "$size B"
+        val kb = size / 1024.0
+        if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
+        val mb = kb / 1024.0
+        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+        return String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    }
+
+    fun isoNow(): String =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).format(Date())
+
+    fun even(value: Int): Int = (value - (value % 2)).coerceAtLeast(2)
+
+    /**
+     * Centre crop rectangle for a preset. Returns null when no crop should be applied.
+     * Custom width/height/x/y may be null; omitted values default to the full frame / centre.
+     */
+    fun cropRect(
+        preset: CropPreset,
+        srcW: Int,
+        srcH: Int,
+        customW: Int? = null,
+        customH: Int? = null,
+        customX: Int? = null,
+        customY: Int? = null,
+    ): CropRect? {
+        if (srcW < 2 || srcH < 2 || preset == CropPreset.OFF) return null
+
+        if (preset == CropPreset.CUSTOM) {
+            var w = even((customW ?: srcW).coerceIn(2, srcW))
+            var h = even((customH ?: srcH).coerceIn(2, srcH))
+            if (w > srcW) w = even(srcW)
+            if (h > srcH) h = even(srcH)
+            if (w < 2 || h < 2) return null
+            var x = customX ?: ((srcW - w) / 2)
+            var y = customY ?: ((srcH - h) / 2)
+            x = x.coerceIn(0, srcW - w)
+            y = y.coerceIn(0, srcH - h)
+            return CropRect(w, h, x, y)
+        }
+
+        val ratio = when (preset) {
+            CropPreset.PORTRAIT -> 9.0 / 16.0
+            CropPreset.SQUARE -> 1.0
+            CropPreset.LANDSCAPE -> 16.0 / 9.0
+            else -> return null
+        }
+        var w = srcW
+        var h = (w / ratio).toInt()
+        if (h > srcH) {
+            h = srcH
+            w = (h * ratio).toInt()
+        }
+        w = even(w)
+        h = even(h)
+        if (w < 2 || h < 2 || w > srcW || h > srcH) return null
+        return CropRect(w, h, (srcW - w) / 2, (srcH - h) / 2)
+    }
+
+    fun uniqueFile(dir: File, name: String): File {
+        dir.mkdirs()
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var i = 2
+        while (candidate.exists()) {
+            candidate = File(dir, "${stem}_$i$ext")
+            i++
+        }
+        return candidate
+    }
+
+    fun relative(root: File, file: File): String {
+        val prefix = root.absolutePath.trimEnd('/') + "/"
+        val path = file.absolutePath
+        return if (path.startsWith(prefix)) path.removePrefix(prefix) else path
+    }
+}

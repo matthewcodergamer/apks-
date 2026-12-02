@@ -1,0 +1,628 @@
+package com.matthewcodergamer.footagebench
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.OpenableColumns
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
+
+enum class Quality(val label: String, val selector: String) {
+    BEST("Best", "bv*+ba/b"),
+    UHD("2160p", "bv*[height<=2160]+ba/b[height<=2160]"),
+    FHD("1080p", "bv*[height<=1080]+ba/b[height<=1080]"),
+    HD("720p", "bv*[height<=720]+ba/b[height<=720]"),
+}
+
+data class Paths(
+    val root: File,
+    val sources: File,
+    val references: File,
+    val prologue: File,
+    val actions: File,
+    val interactions: File,
+    val angles: File,
+    val audio: File,
+    val processed: File,
+    val sheets: File,
+    val reports: File,
+)
+
+data class MediaInfo(
+    val durationSec: Double,
+    val width: Int,
+    val height: Int,
+    val fps: Double,
+    val videoCodec: String,
+    val audioCodec: String,
+)
+
+data class DownloadOutcome(val file: File?, val stdout: String)
+
+data class EditRequest(
+    val input: File,
+    val startSec: Double,
+    val endSec: Double,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val crop: CropRect?,
+    val precise: Boolean,
+    val audioMode: AudioMode,
+    val hasAudio: Boolean,
+    val makeSheet: Boolean,
+    val scene: String,
+    val character: String,
+    val action: String,
+)
+
+data class EditOutcome(
+    val video: File?,
+    val audio: File?,
+    val sheet: File?,
+    val manifest: File?,
+)
+
+data class FolderView(val name: String, val files: List<File>, val bytes: Long)
+
+data class LibrarySnapshot(val videos: List<File>, val folders: List<FolderView>)
+
+object Engine {
+    private const val APP_FOLDER = "GTAFootageWorkstation"
+    private const val DOWNLOAD_ID = "footagebench-download"
+
+    val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
+
+    @Volatile
+    private var initialized = false
+
+    private val activeProcess = AtomicReference<Process?>(null)
+
+    fun allFiles(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+
+    fun root(context: Context): File {
+        val dir = if (allFiles(context)) {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), APP_FOLDER)
+        } else {
+            File(context.getExternalFilesDir(null) ?: context.filesDir, APP_FOLDER)
+        }
+        dir.mkdirs()
+        return dir
+    }
+
+    fun paths(context: Context): Paths {
+        val root = root(context)
+        fun dir(name: String) = File(root, name).apply { mkdirs() }
+        return Paths(
+            root = root,
+            sources = dir("01_Original_Sources"),
+            references = dir("02_4K_and_1080p_References"),
+            prologue = dir("03_Prison_Prologue"),
+            actions = dir("04_Character_Actions"),
+            interactions = dir("05_Interactions"),
+            angles = dir("06_Camera_Angles"),
+            audio = dir("07_Clean_Audio"),
+            processed = dir("08_Processed_Clips"),
+            sheets = dir("09_Contact_Sheets"),
+            reports = dir("10_Claude_Reports_and_Manifests"),
+        )
+    }
+
+    suspend fun init(context: Context): String = withContext(Dispatchers.IO) {
+        if (initialized) return@withContext "Engine ready"
+        val app = context.applicationContext
+        FFmpeg.getInstance().init(app)
+        YoutubeDL.getInstance().init(app)
+        paths(app)
+        initialized = true
+        val version = runCatching { YoutubeDL.getInstance().version(app) }.getOrNull()
+        "Engine ready · yt-dlp ${version ?: "bundled"}"
+    }
+
+    fun isReady(): Boolean = initialized
+
+    // ---------------------------------------------------------------- download
+
+    suspend fun download(
+        context: Context,
+        url: String,
+        quality: Quality,
+        startSec: Double?,
+        endSec: Double?,
+        onProgress: (Float) -> Unit,
+        onLine: (String) -> Unit,
+    ): DownloadOutcome = withContext(Dispatchers.IO) {
+        check(initialized) { "Engine is still preparing" }
+        val sources = paths(context).sources
+        val request = YoutubeDLRequest(url.trim())
+        request.addOption("-f", quality.selector)
+        request.addOption("--merge-output-format", "mp4")
+        request.addOption("-o", File(sources, "%(title).80B [%(id)s].%(ext)s").absolutePath)
+        request.addOption("--no-playlist")
+        request.addOption("--no-mtime")
+        request.addOption("--write-info-json")
+        request.addOption("--no-simulate")
+        request.addOption("--print", "after_move:filepath")
+        if (startSec != null && endSec != null) {
+            request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
+            request.addOption("--force-keyframes-at-cuts")
+        }
+
+        val response = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { progress, eta, line ->
+            onProgress((progress / 100f).coerceIn(0f, 1f))
+            if (!line.isNullOrBlank()) onLine(line)
+        }
+
+        val printed = response.out.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .lastOrNull { File(it).isFile }
+        val file = printed?.let(::File) ?: newestVideo(sources)
+        DownloadOutcome(file, response.out)
+    }
+
+    fun cancelDownload() {
+        runCatching { YoutubeDL.getInstance().destroyProcessById(DOWNLOAD_ID) }
+    }
+
+    private fun newestVideo(dir: File): File? =
+        dir.walkTopDown()
+            .filter { it.isFile && it.extension.lowercase(Locale.US) in VIDEO_EXTS }
+            .maxByOrNull { it.lastModified() }
+
+    suspend fun updateDownloader(context: Context): String = withContext(Dispatchers.IO) {
+        val before = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+        YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+        val after = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
+        "yt-dlp updated: ${before ?: "bundled"} → ${after ?: "latest"}"
+    }
+
+    suspend fun recordDownload(
+        context: Context,
+        file: File,
+        url: String,
+        quality: Quality,
+        startSec: Double?,
+        endSec: Double?,
+    ) = withContext(Dispatchers.IO) {
+        val p = paths(context)
+        val info = probe(context, file)
+        val json = JSONObject()
+            .put("type", "download")
+            .put("source_url", url)
+            .put("requested_quality", quality.label)
+            .put("clip_file", Util.relative(p.root, file))
+            .put("width", info?.width ?: 0)
+            .put("height", info?.height ?: 0)
+            .put("duration_seconds", info?.durationSec ?: 0.0)
+            .put("start_time", startSec?.let { Util.longClock(it) } ?: "full")
+            .put("end_time", endSec?.let { Util.longClock(it) } ?: "full")
+            .put("downloaded_at", Util.isoNow())
+            .put("review_status", "needs_approval")
+        val manifest = Util.uniqueFile(
+            p.reports,
+            Util.slug(file.nameWithoutExtension).take(70) + ".download.json",
+        )
+        manifest.writeText(json.toString(2))
+        manifest
+    }
+
+    // ------------------------------------------------------------------ probe
+
+    private fun ffmpegBin(context: Context) =
+        File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+
+    private fun ffprobeBin(context: Context) =
+        File(context.applicationInfo.nativeLibraryDir, "libffprobe.so")
+
+    private fun ffmpegLibs(context: Context) =
+        File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+
+    suspend fun probe(context: Context, file: File): MediaInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            val pb = ProcessBuilder(
+                ffprobeBin(context).absolutePath,
+                "-v", "quiet",
+                "-print_format", "json",
+                "-show_format",
+                "-show_streams",
+                "-i", file.absolutePath,
+            )
+            pb.environment()["LD_LIBRARY_PATH"] =
+                ffmpegLibs(context).absolutePath + ":" + context.applicationInfo.nativeLibraryDir
+            pb.redirectErrorStream(true)
+            val process = pb.start()
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            process.waitFor()
+            val start = text.indexOf('{')
+            val end = text.lastIndexOf('}')
+            if (start < 0 || end <= start) return@runCatching null
+            val json = JSONObject(text.substring(start, end + 1))
+            val streams = json.optJSONArray("streams") ?: return@runCatching null
+            var video: JSONObject? = null
+            var audio: JSONObject? = null
+            for (i in 0 until streams.length()) {
+                val stream = streams.getJSONObject(i)
+                when (stream.optString("codec_type")) {
+                    "video" -> if (video == null) video = stream
+                    "audio" -> if (audio == null) audio = stream
+                }
+            }
+            val duration = json.optJSONObject("format")?.optString("duration")?.toDoubleOrNull()
+                ?: video?.optString("duration")?.toDoubleOrNull()
+                ?: 0.0
+            MediaInfo(
+                durationSec = duration,
+                width = video?.optInt("width") ?: 0,
+                height = video?.optInt("height") ?: 0,
+                fps = parseFps(video?.optString("avg_frame_rate") ?: video?.optString("r_frame_rate")),
+                videoCodec = video?.optString("codec_name").orEmpty(),
+                audioCodec = audio?.optString("codec_name").orEmpty(),
+            )
+        }.getOrNull()
+    }
+
+    private fun parseFps(rate: String?): Double {
+        if (rate.isNullOrBlank()) return 0.0
+        val parts = rate.split("/")
+        return if (parts.size == 2) {
+            val num = parts[0].toDoubleOrNull() ?: return 0.0
+            val den = parts[1].toDoubleOrNull() ?: return 0.0
+            if (den == 0.0) 0.0 else num / den
+        } else {
+            rate.toDoubleOrNull() ?: 0.0
+        }
+    }
+
+    // ----------------------------------------------------------------- ffmpeg
+
+    suspend fun ffmpeg(
+        context: Context,
+        args: List<String>,
+        durationSec: Double,
+        onProgress: (Float) -> Unit,
+        onLine: (String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        val command = mutableListOf(ffmpegBin(context).absolutePath, "-hide_banner", "-nostdin", "-y")
+        command.addAll(args)
+        onLine("$ ffmpeg ${args.joinToString(" ")}")
+
+        val pb = ProcessBuilder(command).redirectErrorStream(true)
+        pb.environment()["LD_LIBRARY_PATH"] =
+            ffmpegLibs(context).absolutePath + ":" + context.applicationInfo.nativeLibraryDir
+        pb.environment()["HOME"] = context.filesDir.absolutePath
+        pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
+
+        val process = pb.start()
+        activeProcess.set(process)
+        try {
+            val reader = process.inputStream.bufferedReader()
+            val line = StringBuilder()
+            while (true) {
+                val c = reader.read()
+                if (c == -1) break
+                if (c == '\n'.code || c == '\r'.code) {
+                    if (line.isNotEmpty()) {
+                        val text = line.toString()
+                        line.setLength(0)
+                        onLine(text)
+                        if (durationSec > 0.0) {
+                            Util.parseFfmpegTime(text)?.let { t ->
+                                onProgress((t / durationSec).toFloat().coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                } else if (line.length < 4000) {
+                    line.append(c.toChar())
+                }
+            }
+            if (line.isNotEmpty()) onLine(line.toString())
+            process.waitFor()
+        } finally {
+            activeProcess.compareAndSet(process, null)
+        }
+        process.exitValue()
+    }
+
+    fun cancelFfmpeg() {
+        activeProcess.get()?.destroy()
+    }
+
+    // ------------------------------------------------------------------- edit
+
+    suspend fun edit(
+        context: Context,
+        req: EditRequest,
+        onLine: (String) -> Unit,
+        onProgress: (Float) -> Unit,
+    ): EditOutcome = withContext(Dispatchers.IO) {
+        val p = paths(context)
+        val clipDur = (req.endSec - req.startSec).coerceAtLeast(0.1)
+        val base = Util.slug(req.input.nameWithoutExtension).take(60)
+        val stamp = Util.stamp(req.startSec) + "-" + Util.stamp(req.endSec)
+        val cropFilter = req.crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}" }
+        val reencode = req.precise || cropFilter != null
+        val suffix = if (cropFilter != null) "_crop" else ""
+        val outVideo = Util.uniqueFile(p.processed, "${base}_${stamp}${suffix}.mp4")
+
+        onLine("Source: ${req.input.name} (${req.sourceWidth}x${req.sourceHeight})")
+        onLine("Range: ${Util.shortClock(req.startSec)} → ${Util.shortClock(req.endSec)}")
+
+        val videoArgs = mutableListOf<String>()
+        videoArgs += listOf("-ss", String.format(Locale.US, "%.3f", req.startSec))
+        if (reencode) {
+            videoArgs += listOf("-i", req.input.absolutePath)
+            videoArgs += listOf("-t", String.format(Locale.US, "%.3f", clipDur))
+            cropFilter?.let {
+                videoArgs += listOf("-vf", it)
+            }
+            videoArgs += listOf("-map", "0:v:0", "-map", "0:a?")
+            videoArgs += listOf(
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart",
+            )
+        } else {
+            videoArgs += listOf("-to", String.format(Locale.US, "%.3f", req.endSec))
+            videoArgs += listOf("-i", req.input.absolutePath)
+            videoArgs += listOf("-map", "0:v:0", "-map", "0:a?")
+            videoArgs += listOf("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart")
+        }
+        videoArgs += outVideo.absolutePath
+
+        val videoCode = ffmpeg(context, videoArgs, clipDur, onProgress, onLine)
+        val video = outVideo.takeIf { videoCode == 0 && it.isFile && it.length() > 0 }
+        if (video == null) onLine("Video step failed (exit $videoCode)")
+        else onLine("Video saved: ${video.name} (${Util.bytes(video.length())})")
+
+        var audio: File? = null
+        if (video != null && req.audioMode != AudioMode.NONE) {
+            if (!req.hasAudio) {
+                onLine("No audio track found — skipping audio extraction")
+            } else {
+                val ext = if (req.audioMode == AudioMode.WAV) "wav" else "m4a"
+                val outAudio = Util.uniqueFile(p.audio, "${base}_${stamp}.$ext")
+                val audioArgs = mutableListOf(
+                    "-ss", String.format(Locale.US, "%.3f", req.startSec),
+                    "-i", req.input.absolutePath,
+                    "-t", String.format(Locale.US, "%.3f", clipDur),
+                    "-vn", "-map", "0:a:0",
+                )
+                if (req.audioMode == AudioMode.WAV) {
+                    audioArgs += listOf("-c:a", "pcm_s16le", "-ar", "48000")
+                } else {
+                    audioArgs += listOf("-c:a", "aac", "-b:a", "192k")
+                }
+                audioArgs += outAudio.absolutePath
+                val audioCode = ffmpeg(context, audioArgs, clipDur, onProgress, onLine)
+                audio = outAudio.takeIf { audioCode == 0 && it.isFile && it.length() > 0 }
+                if (audio == null) onLine("Audio step failed (exit $audioCode)")
+                else onLine("Audio saved: ${audio.name}")
+            }
+        }
+
+        var sheet: File? = null
+        if (video != null && req.makeSheet) {
+            val sheetSource = video
+            val sheetStart = 0.0
+            val sheetEnd = clipDur
+            val outSheet = Util.uniqueFile(p.sheets, "${base}_${stamp}_sheet.jpg")
+            sheet = makeContactSheet(context, sheetSource, sheetStart, sheetEnd, outSheet, onLine)
+            if (sheet != null) onLine("Contact sheet saved: ${sheet.name}")
+        }
+
+        val manifest = if (video != null) {
+            val json = JSONObject()
+                .put("type", "edited_clip")
+                .put("scene", req.scene)
+                .put("character", req.character)
+                .put("action", req.action)
+                .put("resolution", "${req.sourceWidth}x${req.sourceHeight}")
+                .put("quality", qualityLabel(req.sourceWidth, req.sourceHeight))
+                .put("source_video", Util.relative(p.root, req.input))
+                .put("clip_file", Util.relative(p.root, video))
+                .put("audio_file", audio?.let { Util.relative(p.root, it) } ?: "")
+                .put("contact_sheet", sheet?.let { Util.relative(p.root, it) } ?: "")
+                .put("start_time", Util.longClock(req.startSec))
+                .put("end_time", Util.longClock(req.endSec))
+                .put("duration_seconds", clipDur)
+                .put("crop", cropFilter ?: "none")
+                .put("audio", req.audioMode.label)
+                .put("review_status", "needs_approval")
+                .put("created_at", Util.isoNow())
+                .put("notes", "")
+            val outManifest = Util.uniqueFile(p.reports, "${base}_${stamp}.json")
+            outManifest.writeText(json.toString(2))
+            outManifest
+        } else null
+
+        EditOutcome(video, audio, sheet, manifest)
+    }
+
+    private suspend fun makeContactSheet(
+        context: Context,
+        source: File,
+        startSec: Double,
+        endSec: Double,
+        out: File,
+        onLine: (String) -> Unit,
+    ): File? {
+        val duration = (endSec - startSec).coerceAtLeast(1.0)
+        val interval = (duration / 9.0).coerceAtLeast(0.4)
+        val filter = "fps=1/$interval,scale=480:-2,tile=3x3:padding=4:margin=4"
+        val args = listOf(
+            "-ss", String.format(Locale.US, "%.3f", startSec),
+            "-i", source.absolutePath,
+            "-vf", filter,
+            "-frames:v", "1",
+            "-q:v", "3",
+            out.absolutePath,
+        )
+        val code = ffmpeg(context, args, 0.0, {}, onLine)
+        if (code == 0 && out.isFile && out.length() > 0) return out
+
+        onLine("Tile sheet failed (exit $code) — saving individual frames instead")
+        val framesDir = File(out.parentFile, out.nameWithoutExtension + "_frames").apply { mkdirs() }
+        val frameArgs = listOf(
+            "-ss", String.format(Locale.US, "%.3f", startSec),
+            "-i", source.absolutePath,
+            "-t", String.format(Locale.US, "%.3f", duration),
+            "-vf", "fps=1/$interval,scale=480:-2",
+            "-frames:v", "9",
+            File(framesDir, "frame_%02d.jpg").absolutePath,
+        )
+        val frameCode = ffmpeg(context, frameArgs, 0.0, {}, onLine)
+        return if (frameCode == 0) framesDir else null
+    }
+
+    private fun qualityLabel(w: Int, h: Int): String = when {
+        h >= 2000 -> "4K"
+        h >= 1000 -> "1080p"
+        h >= 700 -> "720p"
+        else -> "${w}x${h}"
+    }
+
+    // ---------------------------------------------------------------- library
+
+    suspend fun library(context: Context): LibrarySnapshot = withContext(Dispatchers.IO) {
+        val p = paths(context)
+        val folders = p.root.listFiles()
+            ?.filter { it.isDirectory }
+            ?.sortedBy { it.name }
+            ?.map { dir ->
+                val files = dir.walkTopDown()
+                    .filter { it.isFile }
+                    .sortedByDescending { it.lastModified() }
+                    .toList()
+                FolderView(dir.name, files, files.sumOf { it.length() })
+            } ?: emptyList()
+        val videos = folders.asSequence()
+            .flatMap { it.files.asSequence() }
+            .filter { it.extension.lowercase(Locale.US) in VIDEO_EXTS }
+            .sortedByDescending { it.lastModified() }
+            .toList()
+        LibrarySnapshot(videos, folders)
+    }
+
+    suspend fun importFile(context: Context, uri: Uri, displayName: String): File =
+        withContext(Dispatchers.IO) {
+            val dest = Util.uniqueFile(paths(context).sources, Util.slug(displayName))
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw IllegalStateException("Cannot read the selected file")
+            dest
+        }
+
+    fun displayName(context: Context, uri: Uri): String? {
+        var name: String? = null
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) name = cursor.getString(idx)
+            }
+        }
+        return name
+    }
+
+    suspend fun writeBrief(context: Context): File = withContext(Dispatchers.IO) {
+        val p = paths(context)
+        val all = p.root.walkTopDown().filter { it.isFile }.toList()
+        val videos = all.filter { it.extension.lowercase(Locale.US) in VIDEO_EXTS }
+            .sortedBy { it.absolutePath }
+        val sheets = all.filter {
+            it.parentFile?.name == "09_Contact_Sheets" &&
+                it.extension.lowercase(Locale.US) in setOf("jpg", "jpeg", "png")
+        }.sortedBy { it.absolutePath }
+        val manifests = all.filter { it.extension.lowercase(Locale.US) == "json" }.sortedBy { it.absolutePath }
+
+        val sb = StringBuilder()
+        sb.appendLine("# GTA Footage Bench — Claude Code brief")
+        sb.appendLine()
+        sb.appendLine("Generated: ${Util.isoNow()}")
+        sb.appendLine("Library root: `${p.root.absolutePath}`")
+        sb.appendLine()
+        sb.appendLine("## Ground rules")
+        sb.appendLine("- Work on copies in `08_Processed_Clips`; never modify `01_Original_Sources`.")
+        sb.appendLine("- Never upscale. Keep native resolution, frame rate and audio quality.")
+        sb.appendLine("- Do not remove or disguise watermarks. Crop only what the user is allowed to crop.")
+        sb.appendLine("- Use the contact sheets in `09_Contact_Sheets` for quick visual inspection.")
+        sb.appendLine("- Put finished analysis in `10_Claude_Reports_and_Manifests/CLAUDE_REVIEW.md`.")
+        sb.appendLine("- Keep every `review_status` as `needs_approval` until the user approves it.")
+        sb.appendLine()
+        sb.appendLine("## Folders")
+        sb.appendLine()
+        sb.appendLine("| Folder | What goes there |")
+        sb.appendLine("| --- | --- |")
+        sb.appendLine("| 01_Original_Sources | Untouched downloads and imports |")
+        sb.appendLine("| 02_4K_and_1080p_References | Best-quality reference recordings |")
+        sb.appendLine("| 03_Prison_Prologue | Prison prologue footage |")
+        sb.appendLine("| 04_Character_Actions | Walking, stopping, turning, idle |")
+        sb.appendLine("| 05_Interactions | Talking, prompts, actions |")
+        sb.appendLine("| 06_Camera_Angles | Left, right, front, rear views |")
+        sb.appendLine("| 07_Clean_Audio | Ambience, dialogue, footsteps, effects |")
+        sb.appendLine("| 08_Processed_Clips | Trimmed and cropped clips |")
+        sb.appendLine("| 09_Contact_Sheets | Frame previews |")
+        sb.appendLine("| 10_Claude_Reports_and_Manifests | Timestamps, labels, clip metadata |")
+        sb.appendLine()
+        sb.appendLine("## Clips (${videos.size})")
+        sb.appendLine()
+        if (videos.isEmpty()) {
+            sb.appendLine("_No clips yet._")
+        } else {
+            videos.forEach { file ->
+                sb.appendLine("- `${Util.relative(p.root, file)}` · ${Util.bytes(file.length())}")
+            }
+        }
+        sb.appendLine()
+        sb.appendLine("## Contact sheets (${sheets.size})")
+        sb.appendLine()
+        if (sheets.isEmpty()) sb.appendLine("_No contact sheets yet._")
+        else sheets.forEach { sb.appendLine("- `${Util.relative(p.root, it)}`") }
+        sb.appendLine()
+        sb.appendLine("## Manifests (${manifests.size})")
+        sb.appendLine()
+        if (manifests.isEmpty()) sb.appendLine("_No manifests yet._")
+        else manifests.forEach { sb.appendLine("- `${Util.relative(p.root, it)}`") }
+        sb.appendLine()
+        sb.appendLine("## Manifest schema")
+        sb.appendLine()
+        sb.appendLine("```json")
+        sb.appendLine("{")
+        sb.appendLine("  \"scene\": \"prison_prologue\",")
+        sb.appendLine("  \"character\": \"lucia\",")
+        sb.appendLine("  \"action\": \"walking_forward\",")
+        sb.appendLine("  \"quality\": \"4K\",")
+        sb.appendLine("  \"audio\": \"prison_ambience\",")
+        sb.appendLine("  \"start_time\": \"00:12:34.200\",")
+        sb.appendLine("  \"end_time\": \"00:12:41.800\",")
+        sb.appendLine("  \"review_status\": \"needs_approval\"")
+        sb.appendLine("}")
+        sb.appendLine("```")
+        sb.appendLine()
+        sb.appendLine("## Tasks")
+        sb.appendLine()
+        sb.appendLine("1. Review every contact sheet and classify the clip: scene, character, action.")
+        sb.appendLine("2. Check for duplicates, speed changes and bad cuts; record confidence (0–1).")
+        sb.appendLine("3. Fill or correct the matching JSON manifest. Do not invent timestamps.")
+        sb.appendLine("4. Write `CLAUDE_REVIEW.md` with a table of clips, issues and suggested fixes.")
+        sb.appendLine("5. Wait for approval before marking anything `approved`.")
+
+        val out = File(p.reports, "CLAUDE_BRIEF.md")
+        out.writeText(sb.toString())
+        out
+    }
+}
