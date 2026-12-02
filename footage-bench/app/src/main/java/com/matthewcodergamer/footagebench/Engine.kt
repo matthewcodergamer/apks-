@@ -363,6 +363,7 @@ object Engine {
             request.addOption("-o", File(staging, "$safeName.%(ext)s").absolutePath)
             request.addOption("--no-playlist")
             request.addOption("--no-mtime")
+            request.addOption("--write-info-json")
             request.addOption("--no-simulate")
             request.addOption("--no-overwrites")
             request.addOption("--retries", "3")
@@ -408,6 +409,17 @@ object Engine {
             if (!destination.isFile || destination.length() <= 0L) {
                 destination.delete()
                 throw IllegalStateException("Downloaded file could not be saved")
+            }
+            // Keep yt-dlp's metadata sidecar beside the finished source when present.
+            val metadata = File(downloaded.absolutePath + ".info.json")
+            if (metadata.isFile) {
+                val metadataDestination = File(destination.absolutePath + ".info.json")
+                runCatching {
+                    if (!metadata.renameTo(metadataDestination)) {
+                        metadata.copyTo(metadataDestination, overwrite = false)
+                        metadata.delete()
+                    }
+                }.onFailure { onLine("Metadata sidecar could not be moved: ${it.message}") }
             }
             onProgress(1f)
             DownloadOutcome(destination, response.out)
