@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
     private var quality by mutableStateOf(Quality.BEST)
     private var downloadMode by mutableStateOf(DownloadMode.VIDEO_AUDIO)
     private var outputName by mutableStateOf("")
+    private var outputNameManuallyEdited by mutableStateOf(false)
     private var sectionMode by mutableStateOf(false)
     private var sectionStart by mutableStateOf("")
     private var sectionEnd by mutableStateOf("")
@@ -363,8 +364,10 @@ class MainActivity : ComponentActivity() {
                 val fetched = Engine.probeSource(link)
                 if (url.trim() == link) {
                     preview = fetched
-                    if (outputName.isBlank()) outputName = Util.slug(fetched.title)
-                    if (fetched.durationSec > 0.0 && sectionEnd.isBlank()) {
+                    if (!outputNameManuallyEdited) outputName = Util.slug(fetched.title)
+                    if (fetched.durationSec > 0.0 &&
+                        (sectionEnd.isBlank() || sectionEnd == "00:00:30")
+                    ) {
                         sectionEnd = Util.shortClock(fetched.durationSec.coerceAtMost(30.0))
                     }
                 }
@@ -430,8 +433,9 @@ class MainActivity : ComponentActivity() {
 
     private fun sectionPreset(seconds: Double) {
         sectionMode = true
-        sectionStart = "0:00"
-        sectionEnd = Util.shortClock(seconds)
+        sectionStart = "00:00:00"
+        val duration = previewForCurrentUrl()?.durationSec ?: seconds
+        sectionEnd = Util.shortClock(seconds.coerceAtMost(duration))
     }
 
     private fun useFullClip() {
@@ -991,7 +995,15 @@ class MainActivity : ComponentActivity() {
                 BenchCard {
                     SectionLabel("Save as")
                     Spacer(Modifier.height(7.dp))
-                    BenchField(value = outputName, onValueChange = { outputName = it }, placeholder = "Enter a file name", enabled = !busy)
+                    BenchField(
+                        value = outputName,
+                        onValueChange = {
+                            outputName = it
+                            outputNameManuallyEdited = true
+                        },
+                        placeholder = "Enter a file name",
+                        enabled = !busy,
+                    )
                     Spacer(Modifier.height(5.dp))
                     Text(
                         "Saved automatically in Footage Bench / " +
