@@ -2,7 +2,7 @@ name: Build Footage Bench APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'fix/**' ]
     paths:
       - 'footage-bench/**'
       - '.github/workflows/footage-bench.yml'
