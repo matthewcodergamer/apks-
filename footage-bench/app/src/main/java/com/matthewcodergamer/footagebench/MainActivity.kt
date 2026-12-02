@@ -161,6 +161,8 @@ class MainActivity : ComponentActivity() {
                 engineStatus = Engine.init(this@MainActivity)
                 engineReady = true
                 log("Engine ready")
+                // Probe again in case a clip was selected while the engine was unpacking.
+                if (mediaInfo == null) selectedClip?.let { selectClip(it) }
             } catch (t: Throwable) {
                 engineStatus = "Engine failed: ${t.message ?: t.javaClass.simpleName}"
             } finally {
