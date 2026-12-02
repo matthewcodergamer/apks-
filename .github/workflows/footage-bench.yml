@@ -6,6 +6,11 @@ on:
     paths:
       - 'footage-bench/**'
       - '.github/workflows/footage-bench.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'footage-bench/**'
+      - '.github/workflows/footage-bench.yml'
   workflow_dispatch:
 
 concurrency:
@@ -79,6 +84,7 @@ jobs:
           retention-days: 30
 
       - name: Publish Footage Bench release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: footage-bench-latest
