@@ -112,6 +112,8 @@ class MainActivity : ComponentActivity() {
 
     private var url by mutableStateOf("")
     private var quality by mutableStateOf(Quality.BEST)
+    private var downloadMode by mutableStateOf(DownloadMode.VIDEO_AUDIO)
+    private var outputName by mutableStateOf("")
     private var sectionMode by mutableStateOf(false)
     private var sectionStart by mutableStateOf("")
     private var sectionEnd by mutableStateOf("")
@@ -293,22 +295,21 @@ class MainActivity : ComponentActivity() {
             section = null
         }
 
+        val previewTitle = previewForCurrentUrl()?.title.orEmpty()
+        val chosenName = outputName.trim().ifBlank { previewTitle }
+            .ifBlank { "footage_${System.currentTimeMillis()}" }
+        val safeName = Util.slug(chosenName.substringBeforeLast('.', chosenName))
         launchJob {
-            log("Downloading ${quality.label}…")
+            log("Preparing ${downloadMode.label.lowercase(Locale.US)} download…")
             val outcome = Engine.download(
-                this@MainActivity,
-                link,
-                quality,
-                section?.first,
-                section?.second,
-                ::updateProgress,
-                ::downloadLine,
+                this@MainActivity, link, quality, downloadMode, safeName,
+                section?.first, section?.second, ::updateProgress, ::downloadLine,
             )
             val file = outcome.file
-                ?: throw IllegalStateException("Download finished but no video file was found")
-            Engine.recordDownload(this@MainActivity, file, link, quality, section?.first, section?.second)
-            selectClip(file)
-            "Saved ${file.name} (${Util.bytes(file.length())})"
+                ?: throw IllegalStateException("Download finished but no output file was found")
+            Engine.recordDownload(this@MainActivity, file, link, quality, section?.first, section?.second, downloadMode)
+            if (downloadMode != DownloadMode.AUDIO_ONLY) selectClip(file)
+            "Saved to ${if (downloadMode == DownloadMode.AUDIO_ONLY) "Clean Audio" else "Original Sources"}: ${file.name} (${Util.bytes(file.length())})"
         }
     }
 
@@ -357,7 +358,13 @@ class MainActivity : ComponentActivity() {
         appScope.launch {
             try {
                 val fetched = Engine.probeSource(link)
-                if (url.trim() == link) preview = fetched
+                if (url.trim() == link) {
+                    preview = fetched
+                    if (outputName.isBlank()) outputName = Util.slug(fetched.title)
+                    if (fetched.durationSec > 0.0 && sectionEnd.isBlank()) {
+                        sectionEnd = Util.shortClock(fetched.durationSec.coerceAtMost(30.0))
+                    }
+                }
             } catch (t: Throwable) {
                 if (url.trim() == link) {
                     previewError = t.message
@@ -863,22 +870,31 @@ class MainActivity : ComponentActivity() {
                     BenchDivider()
                     Spacer(Modifier.height(16.dp))
 
-                    SectionLabel("Quality")
+                    SectionLabel("Download as")
                     Spacer(Modifier.height(8.dp))
                     BenchSegmented(
-                        options = Quality.entries,
-                        selected = quality,
-                        onSelect = { quality = it },
+                        options = DownloadMode.entries,
+                        selected = downloadMode,
+                        onSelect = { downloadMode = it },
                         label = { it.label },
+                        enabled = !busy,
                     )
-                    Spacer(Modifier.height(7.dp))
-                    Text(
-                        qualityHint(quality),
-                        color = c.tertiaryLabel,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                    )
-
+                    Spacer(Modifier.height(5.dp))
+                    Text(downloadMode.description, color = c.tertiaryLabel, fontSize = 11.sp)
+                    if (downloadMode != DownloadMode.AUDIO_ONLY) {
+                        Spacer(Modifier.height(12.dp))
+                        SectionLabel("Video quality")
+                        Spacer(Modifier.height(8.dp))
+                        BenchSegmented(
+                            options = Quality.entries,
+                            selected = quality,
+                            onSelect = { quality = it },
+                            label = { it.label },
+                            enabled = !busy,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(qualityHint(quality), color = c.tertiaryLabel, fontSize = 11.sp, lineHeight = 15.sp)
+                    }
                     Spacer(Modifier.height(10.dp))
                     BenchDivider()
 
@@ -962,10 +978,27 @@ class MainActivity : ComponentActivity() {
             }
 
             item {
+                BenchCard {
+                    SectionLabel("Save as")
+                    Spacer(Modifier.height(7.dp))
+                    BenchField(value = outputName, onValueChange = { outputName = it }, placeholder = "Enter a file name", enabled = !busy)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "Saved automatically in Footage Bench / " +
+                            (if (downloadMode == DownloadMode.AUDIO_ONLY) "07_Clean_Audio" else "01_Original_Sources") +
+                            ". Existing files are never overwritten.",
+                        color = c.tertiaryLabel, fontSize = 11.sp, lineHeight = 15.sp,
+                    )
+                }
+            }
+
+            item {
                 BenchButton(
                     text = when {
                         busy -> "Working…"
-                        else -> "Download footage"
+                        downloadMode == DownloadMode.AUDIO_ONLY -> if (sectionMode) "Download audio section" else "Download audio"
+                        downloadMode == DownloadMode.VIDEO_ONLY -> if (sectionMode) "Download video section" else "Download video"
+                        else -> if (sectionMode) "Download video + audio section" else "Download video + audio"
                     },
                     onClick = ::startDownload,
                     enabled = engineReady && !busy && url.isNotBlank(),
