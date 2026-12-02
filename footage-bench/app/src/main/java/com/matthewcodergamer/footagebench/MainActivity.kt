@@ -971,7 +971,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun LogTail() {
-        val tail = remember(logText) { logText.lineSequence().takeLast(12).joinToString("\n") }
+        val tail = remember(logText) { logText.lines().takeLast(12).joinToString("\n") }
         if (tail.isNotBlank()) {
             Text(
                 tail,
