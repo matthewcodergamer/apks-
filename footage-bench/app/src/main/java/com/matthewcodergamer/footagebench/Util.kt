@@ -47,6 +47,14 @@ object Util {
         return h * 3600.0 + min * 60.0 + sec
     }
 
+    /** Converts a numeric keypad entry into HH:MM:SS without requiring separators. */
+    fun formatTimestampDigits(input: String): String {
+        val digits = input.filter(Char::isDigit).takeLast(6)
+        if (digits.isEmpty()) return ""
+        val padded = digits.padStart(6, '0')
+        return "${padded.substring(0, 2)}:${padded.substring(2, 4)}:${padded.substring(4, 6)}"
+    }
+
     /** HH:MM:SS used by yt-dlp sections and filenames. */
     fun clock(seconds: Double): String {
         val total = seconds.toLong().coerceAtLeast(0)
