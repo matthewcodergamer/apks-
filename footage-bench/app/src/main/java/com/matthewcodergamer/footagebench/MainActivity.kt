@@ -733,7 +733,7 @@ class MainActivity : ComponentActivity() {
                         enabled = !busy,
                     )
                     QuickAction(
-                        "Update",
+                        "yt-dlp",
                         Glyph.Update,
                         onClick = ::startDownloaderUpdate,
                         enabled = engineReady && !busy,
@@ -901,7 +901,7 @@ class MainActivity : ComponentActivity() {
                                 ?: sourceDuration
                             if (sourceDuration > 0.0) {
                                 Text(
-                                    "Drag either handle to choose the exact section",
+                                    "Drag either handle to set your section boundaries",
                                     color = c.secondaryLabel,
                                     fontSize = 12.sp,
                                 )
