@@ -54,6 +54,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -894,19 +895,48 @@ class MainActivity : ComponentActivity() {
                         exit = fadeOut() + shrinkVertically(),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val sourceDuration = activePreview?.durationSec?.takeIf { it > 0.0 } ?: 0.0
+                            val startSeconds = Util.parseTime(sectionStart)?.coerceIn(0.0, sourceDuration) ?: 0.0
+                            val endSeconds = Util.parseTime(sectionEnd)?.coerceIn(0.0, sourceDuration)
+                                ?: sourceDuration.coerceAtMost(30.0)
+                            if (sourceDuration > 0.0) {
+                                Text(
+                                    "Drag either handle to choose the exact section",
+                                    color = c.secondaryLabel,
+                                    fontSize = 12.sp,
+                                )
+                                RangeSlider(
+                                    value = startSeconds.toFloat().coerceAtMost(endSeconds.toFloat())..
+                                        endSeconds.toFloat().coerceAtLeast(startSeconds.toFloat()),
+                                    onValueChange = { selected ->
+                                        sectionStart = Util.shortClock(selected.start.toDouble())
+                                        sectionEnd = Util.shortClock(selected.endInclusive.toDouble())
+                                    },
+                                    valueRange = 0f..sourceDuration.toFloat().coerceAtLeast(0.01f),
+                                    enabled = !busy,
+                                )
+                            } else {
+                                Text(
+                                    "Preview the video to enable the draggable timeline.",
+                                    color = c.tertiaryLabel,
+                                    fontSize = 11.sp,
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 BenchField(
                                     value = sectionStart,
-                                    onValueChange = { sectionStart = it },
-                                    placeholder = "0:00",
+                                    onValueChange = { sectionStart = Util.formatTimestampDigits(it) },
+                                    placeholder = "00:00:00",
                                     label = "Start",
+                                    keyboardType = KeyboardType.Number,
                                     modifier = Modifier.weight(1f),
                                 )
                                 BenchField(
                                     value = sectionEnd,
-                                    onValueChange = { sectionEnd = it },
-                                    placeholder = "0:30",
+                                    onValueChange = { sectionEnd = Util.formatTimestampDigits(it) },
+                                    placeholder = "00:00:30",
                                     label = "End",
+                                    keyboardType = KeyboardType.Number,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -919,7 +949,7 @@ class MainActivity : ComponentActivity() {
                                 BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
                             }
                             Text(
-                                "Accepts 12:34, 1:02:03.5 or 90. The end is exclusive.",
+                                "Enter digits only: 7 → 00:00:07 · 1234 → 00:12:34. Drag the timeline for quick selection.",
                                 color = c.tertiaryLabel,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
