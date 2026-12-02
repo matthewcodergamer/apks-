@@ -5,6 +5,7 @@ package com.matthewcodergamer.footagebench
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,11 +13,20 @@ import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.core.content.FileProvider
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,57 +34,59 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URL
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -99,8 +111,14 @@ class MainActivity : ComponentActivity() {
 
     private var url by mutableStateOf("")
     private var quality by mutableStateOf(Quality.BEST)
+    private var sectionMode by mutableStateOf(false)
     private var sectionStart by mutableStateOf("")
     private var sectionEnd by mutableStateOf("")
+
+    private var preview by mutableStateOf<SourcePreview?>(null)
+    private var previewLoading by mutableStateOf(false)
+    private var previewError by mutableStateOf("")
+    private var previewRequestUrl by mutableStateOf("")
 
     private var startField by mutableStateOf("0:00")
     private var endField by mutableStateOf("")
@@ -123,10 +141,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
+        enableEdgeToEdge()
         setContent {
             FootageBenchTheme {
                 AppRoot()
@@ -161,6 +176,7 @@ class MainActivity : ComponentActivity() {
                 engineStatus = Engine.init(this@MainActivity)
                 engineReady = true
                 log("Engine ready")
+                refreshLibrary()
                 // Probe again in case a clip was selected while the engine was unpacking.
                 if (mediaInfo == null) selectedClip?.let { selectClip(it) }
             } catch (t: Throwable) {
@@ -262,18 +278,20 @@ class MainActivity : ComponentActivity() {
             toast("URL must start with http:// or https://")
             return
         }
+
         val section: Pair<Double, Double>?
-        if (sectionStart.isBlank() && sectionEnd.isBlank()) {
-            section = null
-        } else {
+        if (sectionMode) {
             val start = Util.parseTime(sectionStart)
             val end = Util.parseTime(sectionEnd)
             if (start == null || end == null || end <= start) {
-                toast("Section needs a valid start and end (for example 12:34 and 12:41)")
+                toast("Section needs a valid start and end (for example 0:10 and 0:40)")
                 return
             }
             section = start to end
+        } else {
+            section = null
         }
+
         launchJob {
             log("Downloading ${quality.label}…")
             val outcome = Engine.download(
@@ -288,6 +306,7 @@ class MainActivity : ComponentActivity() {
             val file = outcome.file
                 ?: throw IllegalStateException("Download finished but no video file was found")
             Engine.recordDownload(this@MainActivity, file, link, quality, section?.first, section?.second)
+            selectClip(file)
             "Saved ${file.name} (${Util.bytes(file.length())})"
         }
     }
@@ -309,6 +328,117 @@ class MainActivity : ComponentActivity() {
             log("Updating yt-dlp from GitHub…")
             Engine.updateDownloader(this@MainActivity)
         }
+    }
+
+    private fun loadPreview(linkArg: String? = null) {
+        val link = (linkArg ?: url).trim()
+        if (link.isEmpty()) {
+            toast("Paste a video link first")
+            return
+        }
+        if (!link.startsWith("http://") && !link.startsWith("https://")) {
+            toast("That does not look like a video link")
+            return
+        }
+        if (!engineReady) {
+            toast(if (engineStarting) "The engine is still starting — one moment" else "Engine is not ready yet")
+            return
+        }
+        if (busy) {
+            toast("Wait for the current job to finish")
+            return
+        }
+        if (previewLoading) return
+
+        previewLoading = true
+        previewError = ""
+        previewRequestUrl = link
+        appScope.launch {
+            try {
+                val fetched = Engine.probeSource(link)
+                if (url.trim() == link) preview = fetched
+            } catch (t: Throwable) {
+                if (url.trim() == link) {
+                    previewError = t.message
+                        ?.lineSequence()
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.take(180)
+                        ?: "Could not read this link"
+                }
+            } finally {
+                previewLoading = false
+            }
+        }
+    }
+
+    private fun previewForCurrentUrl(): SourcePreview? =
+        preview?.takeIf { it.url == url.trim() }
+
+    private fun pasteLink() {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        val clip = clipboard.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(this).toString().trim()
+        } else {
+            ""
+        }
+        if (text.startsWith("http://") || text.startsWith("https://")) {
+            url = text
+            previewError = ""
+            loadPreview(text)
+        } else {
+            toast("Copy a video link first")
+        }
+    }
+
+    private fun openPreviewPlayer() {
+        val source = previewForCurrentUrl() ?: return
+        if (source.playable) {
+            startActivity(
+                Intent(this, PlayerActivity::class.java)
+                    .putExtra(PlayerActivity.EXTRA_VIDEO_ID, source.videoId)
+                    .putExtra(PlayerActivity.EXTRA_TITLE, source.title),
+            )
+        } else {
+            openExternal(source.pageUrl.ifBlank { source.url })
+        }
+    }
+
+    private fun openExternal(link: String) {
+        if (link.isBlank()) return
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) }
+            .onFailure { toast("No app can open this link") }
+    }
+
+    private fun requestedSection(): Pair<Double, Double>? {
+        if (!sectionMode) return null
+        val start = Util.parseTime(sectionStart) ?: return null
+        val end = Util.parseTime(sectionEnd) ?: return null
+        return if (end > start) start to end else null
+    }
+
+    private fun sectionPreset(seconds: Double) {
+        sectionMode = true
+        sectionStart = "0:00"
+        sectionEnd = Util.shortClock(seconds)
+    }
+
+    private fun useFullClip() {
+        val info = mediaInfo ?: return
+        startField = "0:00"
+        endField = Util.shortClock(info.durationSec)
+    }
+
+    private fun applyRange(seconds: Int) {
+        val info = mediaInfo ?: return
+        val start = (Util.parseTime(startField) ?: 0.0).coerceAtLeast(0.0)
+        val end = (start + seconds).coerceAtMost(info.durationSec)
+        if (end <= start) {
+            toast("The start is already at the end of the clip")
+            return
+        }
+        startField = Util.shortClock(start)
+        endField = Util.shortClock(end)
     }
 
     private fun startEdit() {
@@ -399,6 +529,7 @@ class MainActivity : ComponentActivity() {
             val name = Engine.displayName(this@MainActivity, uri)
                 ?: "import_${System.currentTimeMillis()}.mp4"
             val dest = Engine.importFile(this@MainActivity, uri, name)
+            selectClip(dest)
             "Imported ${dest.name} (${Util.bytes(dest.length())})"
         }
     }
@@ -415,9 +546,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun copyPath() {
+        if (rootPath.isBlank()) {
+            toast("The library path is not ready yet")
+            return
+        }
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText("Footage Bench path", rootPath))
         toast("Library path copied")
+    }
+
+    private fun copyFilePath(file: File) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("Footage Bench path", file.absolutePath))
+        toast("File path copied")
     }
 
     private fun openAllFilesSettings() {
@@ -471,623 +612,1382 @@ class MainActivity : ComponentActivity() {
             .onFailure { toast("No app can share this file") }
     }
 
+    private fun qualityHint(option: Quality): String = when (option) {
+        Quality.BEST -> "The highest resolution the source offers. Never upscaled."
+        Quality.UHD -> "Caps the download at 4K."
+        Quality.FHD -> "Caps the download at 1080p."
+        Quality.HD -> "Caps the download at 720p. Smallest files."
+    }
+
+    private fun heightLabel(height: Int): String = when {
+        height >= 2000 -> "4K"
+        height >= 1000 -> "1080p"
+        height >= 700 -> "720p"
+        height > 0 -> "${height}p"
+        else -> "Video"
+    }
+
     // ------------------------------------------------------------------- UI
 
     @Composable
     private fun AppRoot() {
         var tab by rememberSaveable { mutableStateOf(0) }
+        var showGuide by rememberSaveable { mutableStateOf(false) }
+        val c = BenchTheme.colors
+
         LaunchedEffect(Unit) {
             refreshStorage()
             initEngine()
             refreshLibrary()
         }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
+        LaunchedEffect(lastDone) {
+            val message = lastDone
+            if (message.isNotBlank()) {
+                delay(if (message.startsWith("FAILED")) 12000 else 8000)
+                if (lastDone == message) lastDone = ""
+            }
+        }
+
+        Box(Modifier.fillMaxSize().background(c.background)) {
+            when (tab) {
+                0 -> GetScreen(onShowGuide = { showGuide = true })
+                1 -> StudioScreen(onOpenGet = { tab = 0 })
+                else -> LibraryScreen()
+            }
+
+            BenchTabBar(
+                selected = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+
+            AnimatedVisibility(
+                visible = busy,
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 62.dp),
+            ) {
+                JobDock(
+                    progress = progress,
+                    log = logText,
+                    onCancel = ::cancelJob,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = lastDone.isNotBlank(),
+                enter = fadeIn() + slideInVertically { -it },
+                exit = fadeOut() + slideOutVertically { -it },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                ResultBanner(lastDone, onDismiss = { lastDone = "" })
+            }
+
+            if (showGuide) {
+                GuideSheet(onDismiss = { showGuide = false })
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Get tab
+
+    @Composable
+    private fun GetScreen(onShowGuide: () -> Unit) {
+        val c = BenchTheme.colors
+        val focusManager = LocalFocusManager.current
+        val activePreview = previewForCurrentUrl()
+        val checking = previewLoading && previewRequestUrl == url.trim()
+        val range = if (sectionMode) requestedSection() else null
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                ScreenHeader(
+                    kicker = "Step 1 of 3",
+                    title = "Get footage",
+                    subtitle = "Preview a link, then download the best native quality. Nothing is ever upscaled.",
+                )
+            }
+
+            item {
+                QuickBar {
+                    QuickAction("Paste", Glyph.Paste, onClick = ::pasteLink)
+                    QuickAction(
+                        "Import",
+                        Glyph.Folder,
+                        onClick = { importPicker.launch(arrayOf("video/*")) },
+                        enabled = !busy,
+                    )
+                    QuickAction(
+                        "Update",
+                        Glyph.Update,
+                        onClick = ::startDownloaderUpdate,
+                        enabled = engineReady && !busy,
+                    )
+                    QuickAction("Guide", Glyph.Info, onClick = onShowGuide)
+                }
+            }
+
+            if (!allFiles) {
+                item { StorageAccessCard(onOpenSettings = ::openAllFilesSettings) }
+            }
+
+            if (!engineReady) {
+                item { EngineCard() }
+            }
+
+            item {
+                BenchCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionLabel("Video link", Modifier.weight(1f))
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 30.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .iosClickable(
+                                    enabled = engineReady && !busy && !checking && url.isNotBlank(),
+                                ) { loadPreview() }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (checking) {
+                                    BenchSpinner(size = 12.dp)
+                                } else {
+                                    BenchIcon(Glyph.Info, tint = c.accent, size = 12.dp)
+                                }
+                                Text(
+                                    if (checking) "Checking…" else "Preview",
+                                    color = if (engineReady && !busy) c.accent else c.tertiaryLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    BenchField(
+                        value = url,
+                        onValueChange = {
+                            url = it
+                            previewError = ""
+                        },
+                        placeholder = "Paste a YouTube or video link",
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                        onImeAction = {
+                            loadPreview()
+                            focusManager.clearFocus()
+                        },
+                    )
+
+                    AnimatedVisibility(
+                        visible = checking,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            BenchSpinner(size = 15.dp)
                             Text(
-                                "Footage Bench",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                if (allFiles) "Documents/GTAFootageWorkstation"
-                                else "App storage · grant access in Library",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                "Reading title, formats and size…",
+                                color = c.secondaryLabel,
+                                fontSize = 12.sp,
                             )
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
-                )
-            },
-            bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    listOf("Get", "Studio", "Library").forEachIndexed { index, label ->
-                        NavigationBarItem(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            icon = {
-                                Text(
-                                    if (tab == index) "●" else "○",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            },
-                            label = { Text(label) },
+                    }
+
+                    if (!checking && previewError.isNotBlank()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                "Preview unavailable",
+                                color = c.danger,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                previewError,
+                                color = c.secondaryLabel,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "You can still download — the size estimate just won't show.",
+                                color = c.tertiaryLabel,
+                                fontSize = 11.sp,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            BenchChip("Try preview again", onClick = { loadPreview() }, enabled = !busy)
+                        }
+                    }
+
+                    if (!checking && previewError.isBlank() && activePreview != null) {
+                        PreviewBlock(
+                            preview = activePreview,
+                            quality = quality,
+                            sectionMode = sectionMode,
+                            range = range,
+                            onPlay = ::openPreviewPlayer,
                         )
                     }
-                }
-            },
-        ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when (tab) {
-                    0 -> GetScreen()
-                    1 -> StudioScreen()
-                    else -> LibraryScreen()
-                }
-            }
-        }
-    }
 
-    @Composable
-    private fun GetScreen() {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Collect a source", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            if (!allFiles) PermissionCard()
-            Text(
-                "Paste a video link. The downloader keeps the best native quality the source offers — it never upscales.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = url,
-                onValueChange = { url = it },
-                label = { Text("Video URL") },
-                placeholder = { Text("https://…") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                    Spacer(Modifier.height(16.dp))
+                    BenchDivider()
+                    Spacer(Modifier.height(16.dp))
 
-            Text("Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Quality.entries.forEach { option ->
-                    FilterChip(
-                        selected = quality == option,
-                        onClick = { quality = option },
-                        label = { Text(option.label) },
+                    SectionLabel("Quality")
+                    Spacer(Modifier.height(8.dp))
+                    BenchSegmented(
+                        options = Quality.entries,
+                        selected = quality,
+                        onSelect = { quality = it },
+                        label = { it.label },
                     )
+                    Spacer(Modifier.height(7.dp))
+                    Text(
+                        qualityHint(quality),
+                        color = c.tertiaryLabel,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+                    BenchDivider()
+
+                    SettingToggleRow(
+                        title = "Section only",
+                        subtitle = "Download just one moment instead of the whole video",
+                        checked = sectionMode,
+                        onChange = { sectionMode = it },
+                    )
+
+                    AnimatedVisibility(
+                        visible = sectionMode,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                BenchField(
+                                    value = sectionStart,
+                                    onValueChange = { sectionStart = it },
+                                    placeholder = "0:00",
+                                    label = "Start",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                BenchField(
+                                    value = sectionEnd,
+                                    onValueChange = { sectionEnd = it },
+                                    placeholder = "0:30",
+                                    label = "End",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                BenchChip("First 15s", onClick = { sectionPreset(15.0) })
+                                BenchChip("First 30s", onClick = { sectionPreset(30.0) })
+                                BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
+                            }
+                            Text(
+                                "Accepts 12:34, 1:02:03.5 or 90. The end is exclusive.",
+                                color = c.tertiaryLabel,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            )
+                        }
+                    }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TimeField(sectionStart, { sectionStart = it }, "Start (optional)", Modifier.weight(1f))
-                TimeField(sectionEnd, { sectionEnd = it }, "End (optional)", Modifier.weight(1f))
-            }
-            Text(
-                "Leave both empty for the full video. Accepts 12:34, 1:02:03.5, 90 or 1h2m3s.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Button(
-                onClick = ::startDownload,
-                enabled = engineReady && !busy && url.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(if (busy) "Working…" else "Download source")
-            }
-            if (!engineReady) {
-                Text(
-                    engineStatus,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            item {
+                BenchButton(
+                    text = when {
+                        busy -> "Working…"
+                        else -> "Download footage"
+                    },
+                    onClick = ::startDownload,
+                    enabled = engineReady && !busy && url.isNotBlank(),
+                    glyph = Glyph.Download,
                 )
-                if (engineStatus.startsWith("Engine failed")) {
-                    TextButton(onClick = ::initEngine) { Text("Retry engine") }
+            }
+
+            if (activePreview != null) {
+                val fullBytes = activePreview.estimateBytes(quality)
+                val sectionBytes = range?.let {
+                    activePreview.estimateBytes(quality, it.first, it.second)
+                }
+                val estimate = buildString {
+                    if (sectionBytes != null) {
+                        append("≈ ${Util.bytes(sectionBytes)} for the section")
+                    }
+                    if (fullBytes != null) {
+                        if (isNotEmpty()) append("  ·  ")
+                        append("≈ ${Util.bytes(fullBytes)} full video")
+                    }
+                    if (isEmpty()) {
+                        append("The source does not publish a size estimate")
+                    }
+                }
+                item {
+                    Text(
+                        estimate,
+                        color = c.tertiaryLabel,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    )
                 }
             }
 
-            if (busy) JobPanel()
-            ResultPanel()
-
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Workflow", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "1. Download or import a source.  2. Cut, crop and extract audio in Studio.  3. Export the Claude brief from Library.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Text(
-                        "Only download footage you own or have permission to use. No DRM bypass, no watermark removal.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            item {
+                BenchCard(contentPadding = PaddingValues(0.dp)) {
+                    BenchRow(
+                        title = "How it works",
+                        subtitle = "Preview, cut and organise in three steps",
+                        icon = Glyph.Info,
+                        showChevron = true,
+                        onClick = onShowGuide,
                     )
                 }
             }
 
-            TextButton(onClick = ::startDownloaderUpdate, enabled = engineReady && !busy) {
-                Text("Update yt-dlp engine")
+            item {
+                BenchNote(
+                    "Use only footage you own or have permission to use. Footage Bench does not bypass DRM or remove watermarks.",
+                )
             }
-            Spacer(Modifier.height(8.dp))
         }
     }
 
     @Composable
-    private fun StudioScreen() {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Cut, crop, clean audio", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Text(
-                "Every edit becomes a new file in 08_Processed_Clips. Originals are never changed.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            ClipPicker()
-
-            val clip = selectedClip
-            if (clip == null) {
-                Text(
-                    "No clips yet. Download one on the Get tab, or import a video below.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    private fun EngineCard() {
+        val c = BenchTheme.colors
+        val failed = engineStatus.startsWith("Engine failed")
+        BenchCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(
+                    if (failed) Glyph.Warning else Glyph.Download,
+                    tint = if (failed) c.warning else c.accent,
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (failed) "Engine needs attention" else "Preparing the engine",
+                        color = c.label,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        if (failed) engineStatus else "yt-dlp and FFmpeg unpack once, on first launch.",
+                        color = c.secondaryLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!failed) {
+                    Spacer(Modifier.width(10.dp))
+                    BenchSpinner(size = 18.dp)
+                }
+            }
+            if (failed) {
+                Spacer(Modifier.height(12.dp))
+                BenchButton(
+                    "Retry engine",
+                    onClick = ::initEngine,
+                    glyph = Glyph.Update,
+                    kind = BenchButtonKind.Secondary,
                 )
             } else {
-                Text(clip.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                val info = mediaInfo
+                Spacer(Modifier.height(12.dp))
                 Text(
-                    if (info == null) "Reading clip info…"
-                    else buildString {
-                        append("${info.width}×${info.height}")
-                        append(" · ${Util.shortClock(info.durationSec)}")
-                        if (info.fps > 0) append(" · ${String.format(Locale.US, "%.2f", info.fps)} fps")
-                        append(" · ${info.videoCodec.ifBlank { "?" }}")
-                        append(" / ${info.audioCodec.ifBlank { "no audio" }}")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    "First launch can take about a minute. The download button unlocks when this finishes.",
+                    color = c.tertiaryLabel,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TimeField(startField, { startField = it }, "Start", Modifier.weight(1f))
-                    TimeField(endField, { endField = it }, "End", Modifier.weight(1f))
-                }
-
-                FieldLabel("Crop")
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CropPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = cropPreset == preset,
-                            onClick = { cropPreset = preset },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                }
-                if (cropPreset == CropPreset.CUSTOM) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DimensionField(customW, { customW = it }, "Width", Modifier.weight(1f))
-                        DimensionField(customH, { customH = it }, "Height", Modifier.weight(1f))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DimensionField(customX, { customX = it }, "X", Modifier.weight(1f))
-                        DimensionField(customY, { customY = it }, "Y", Modifier.weight(1f))
-                    }
-                    Text(
-                        "Empty width/height = full frame. Empty X/Y = centred. Values snap to even numbers.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                FieldLabel("Clean audio")
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    AudioMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = audioMode == mode,
-                            onClick = { audioMode = mode },
-                            label = { Text(mode.label) },
-                        )
-                    }
-                }
-
-                ToggleRow(
-                    "Precise cut",
-                    "Re-encodes for exact frames. Slower than a lossless cut.",
-                    precise,
-                ) { precise = it }
-                ToggleRow(
-                    "Contact sheet",
-                    "Nine-frame preview saved to 09_Contact_Sheets.",
-                    makeSheet,
-                ) { makeSheet = it }
-
-                FieldLabel("Labels for Claude")
-                OutlinedTextField(
-                    value = sceneField,
-                    onValueChange = { sceneField = it },
-                    label = { Text("Scene") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = characterField,
-                        onValueChange = { characterField = it },
-                        label = { Text("Character") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = actionField,
-                        onValueChange = { actionField = it },
-                        label = { Text("Action") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                Button(
-                    onClick = ::startEdit,
-                    enabled = engineReady && !busy && info != null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(if (busy) "Working…" else "Process clip")
-                }
-            }
-
-            OutlinedButton(
-                onClick = { importPicker.launch(arrayOf("video/*")) },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Import video from phone")
-            }
-
-            if (busy) JobPanel()
-            ResultPanel()
-            Spacer(Modifier.height(8.dp))
-        }
-    }
-
-    @Composable
-    private fun ClipPicker() {
-        var open by remember { mutableStateOf(false) }
-        Box(Modifier.fillMaxWidth()) {
-            OutlinedButton(
-                onClick = { open = true },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    selectedClip?.name ?: "Choose a clip",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            DropdownMenu(
-                expanded = open,
-                onDismissRequest = { open = false },
-                modifier = Modifier.fillMaxWidth(0.92f),
-            ) {
-                if (clips.isEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text("No clips yet") },
-                        onClick = { open = false },
-                    )
-                } else {
-                    clips.take(60).forEach { file ->
-                        DropdownMenuItem(
-                            text = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            onClick = {
-                                open = false
-                                selectClip(file)
-                            },
-                        )
-                    }
-                }
             }
         }
     }
 
     @Composable
-    private fun LibraryScreen() {
-        var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+    private fun PreviewBlock(
+        preview: SourcePreview,
+        quality: Quality,
+        sectionMode: Boolean,
+        range: Pair<Double, Double>?,
+        onPlay: () -> Unit,
+    ) {
+        val c = BenchTheme.colors
+        val shape = RoundedCornerShape(13.dp)
+        val fullBytes = preview.estimateBytes(quality)
+        val sectionBytes = range?.let { preview.estimateBytes(quality, it.first, it.second) }
+        val meta = buildList {
+            if (preview.channel.isNotBlank()) add(preview.channel)
+            if (preview.maxHeight > 0) add(heightLabel(preview.maxHeight))
+            if (preview.durationSec > 0) add(Util.shortClock(preview.durationSec))
+        }.joinToString("  ·  ")
+
+        Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(shape)
+                    .background(c.fill)
+                    .iosClickable(onClick = onPlay),
+            ) {
+                RemoteThumbnail(preview.thumbnail, Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.48f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BenchIcon(Glyph.Play, tint = androidx.compose.ui.graphics.Color.White, size = 24.dp)
+                }
+                if (preview.durationSec > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.72f))
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            Util.shortClock(preview.durationSec),
+                            color = androidx.compose.ui.graphics.Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                preview.title,
+                color = c.label,
+                fontSize = 16.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (meta.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(meta, color = c.secondaryLabel, fontSize = 11.sp)
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PreviewSizeStat(
+                    label = "Full video",
+                    bytes = fullBytes,
+                    highlight = false,
+                    modifier = Modifier.weight(1f),
+                )
+                if (range != null) {
+                    PreviewSizeStat(
+                        label = "Selected ${Util.shortClock(range.second - range.first)}",
+                        bytes = sectionBytes,
+                        highlight = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            if (sectionMode && range == null) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Add a start and end above to estimate that section.",
+                    color = c.tertiaryLabel,
+                    fontSize = 11.sp,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Estimated at ${quality.label}. Actual size can vary.",
+                color = c.tertiaryLabel,
+                fontSize = 10.sp,
+            )
+        }
+    }
+
+    @Composable
+    private fun PreviewSizeStat(
+        label: String,
+        bytes: Long?,
+        highlight: Boolean,
+        modifier: Modifier = Modifier,
+    ) {
+        val c = BenchTheme.colors
+        Column(
+            modifier = modifier
+                .clip(RoundedCornerShape(11.dp))
+                .background(if (highlight) c.accentSoft else c.fill)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                label,
+                color = c.secondaryLabel,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (bytes != null) "≈ ${Util.bytes(bytes)}" else "Unknown",
+                color = if (highlight) c.accent else c.label,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    @Composable
+    private fun RemoteThumbnail(link: String, modifier: Modifier = Modifier) {
+        val c = BenchTheme.colors
+        val image by produceState<ImageBitmap?>(null, link) {
+            value = withContext(Dispatchers.IO) {
+                if (link.isBlank()) return@withContext null
+                runCatching {
+                    val connection = URL(link).openConnection()
+                    connection.connectTimeout = 8_000
+                    connection.readTimeout = 8_000
+                    connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Footage Bench)")
+                    val options = BitmapFactory.Options().apply { inSampleSize = 2 }
+                    connection.getInputStream().use { stream ->
+                        BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+        }
+        if (image != null) {
+            Image(
+                bitmap = image!!,
+                contentDescription = null,
+                modifier = modifier,
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Box(modifier.background(c.fill), contentAlignment = Alignment.Center) {
+                BenchIcon(Glyph.Play, tint = c.tertiaryLabel, size = 28.dp)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- Studio tab
+
+    @Composable
+    private fun StudioScreen(onOpenGet: () -> Unit) {
+        val c = BenchTheme.colors
+        var showClipSheet by rememberSaveable { mutableStateOf(false) }
+        val clip = selectedClip
+        val info = mediaInfo
+
         LazyColumn(
-            Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Text("Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            }
-            if (!allFiles) {
-                item { PermissionCard() }
-            }
-            item { PathCard() }
-            items(folders, key = { it.name }) { folder ->
-                FolderCard(
-                    folder = folder,
-                    expanded = expanded == folder.name,
-                    onToggle = {
-                        expanded = if (expanded == folder.name) null else folder.name
-                    },
+                ScreenHeader(
+                    kicker = "Step 2 of 3",
+                    title = "Studio",
+                    subtitle = "Cut, crop and export audio. Every edit becomes a new file; originals stay untouched.",
                 )
             }
+
             item {
-                Text(
-                    "Files stay on this phone. “Claude brief” writes the analysis prompt and index into 10_Claude_Reports_and_Manifests.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                QuickBar {
+                    QuickAction(
+                        "Full",
+                        Glyph.Play,
+                        onClick = ::useFullClip,
+                        enabled = info != null,
+                    )
+                    QuickAction(
+                        "15s",
+                        Glyph.Clock,
+                        onClick = { applyRange(15) },
+                        enabled = info != null,
+                    )
+                    QuickAction(
+                        "30s",
+                        Glyph.Clock,
+                        onClick = { applyRange(30) },
+                        enabled = info != null,
+                    )
+                    QuickAction(
+                        "9:16",
+                        Glyph.Crop,
+                        onClick = { cropPreset = CropPreset.PORTRAIT },
+                        enabled = clip != null,
+                    )
+                    QuickAction(
+                        "Audio",
+                        Glyph.Audio,
+                        onClick = { audioMode = AudioMode.AAC },
+                        enabled = clip != null,
+                    )
+                }
             }
-        }
-    }
 
-    @Composable
-    private fun PermissionCard() {
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF2C2314))) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Grant full storage access", fontWeight = FontWeight.SemiBold)
-                Text(
-                    "Without it the library stays in app storage, where Claude Code and your PC cannot read it. With it, everything lives in Documents/GTAFootageWorkstation.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Button(onClick = ::openAllFilesSettings) { Text("Open permission settings") }
-            }
-        }
-    }
+            if (clip == null) {
+                item {
+                    BenchCard {
+                        InlineEmpty(
+                            glyph = Glyph.Folder,
+                            title = "No footage selected",
+                            body = "Download a source on Get, or import a video from your phone.",
+                        )
+                        BenchButton("Get footage", onClick = onOpenGet, glyph = Glyph.Download)
+                        Spacer(Modifier.height(8.dp))
+                        BenchButton(
+                            "Import video",
+                            onClick = { importPicker.launch(arrayOf("video/*")) },
+                            glyph = Glyph.Folder,
+                            kind = BenchButtonKind.Secondary,
+                            enabled = !busy,
+                        )
+                    }
+                }
+            } else {
+                item {
+                    BenchCard(contentPadding = PaddingValues(0.dp)) {
+                        BenchRow(
+                            title = clip.name,
+                            subtitle = clipSubtitle(clip, info),
+                            icon = Glyph.Play,
+                            showChevron = true,
+                            onClick = { showClipSheet = true },
+                        )
+                    }
+                }
 
-    @Composable
-    private fun PathCard() {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Library folder",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(rootPath, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = ::copyPath) { Text("Copy path", fontSize = 12.sp) }
-                    TextButton(onClick = ::exportBrief) { Text("Claude brief", fontSize = 12.sp) }
-                    TextButton(onClick = ::refreshLibrary) { Text("Refresh", fontSize = 12.sp) }
+                item { RangeCard(info) }
+                item { CropCard() }
+                item { AudioCard() }
+                item { OutputCard() }
+                item { LabelsCard() }
+
+                item {
+                    BenchButton(
+                        text = if (busy) "Working…" else "Process clip",
+                        onClick = ::startEdit,
+                        enabled = engineReady && !busy && info != null,
+                        glyph = Glyph.Crop,
+                    )
+                }
+                item {
+                    BenchNote(
+                        "The cut is written to 08_Processed_Clips. Audio, contact sheets and the JSON manifest go to their own folders.",
+                    )
                 }
             }
         }
+
+        if (showClipSheet) {
+            ClipSheet(onDismiss = { showClipSheet = false })
+        }
     }
 
     @Composable
-    private fun FolderCard(folder: FolderView, expanded: Boolean, onToggle: () -> Unit) {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onToggle)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(folder.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            "${folder.files.size} files · ${Util.bytes(folder.bytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    private fun RangeCard(info: MediaInfo?) {
+        val c = BenchTheme.colors
+        BenchCard {
+            SectionLabel("Range")
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BenchField(
+                    value = startField,
+                    onValueChange = { startField = it },
+                    placeholder = "0:00",
+                    label = "Start",
+                    modifier = Modifier.weight(1f),
+                )
+                BenchField(
+                    value = endField,
+                    onValueChange = { endField = it },
+                    placeholder = info?.let { Util.shortClock(it.durationSec) } ?: "End",
+                    label = "End",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(9.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (info == null) "Reading clip info…" else "Clip length ${Util.shortClock(info.durationSec)}",
+                    color = c.secondaryLabel,
+                    fontSize = 11.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                BenchChip(
+                    "Use full clip",
+                    onClick = ::useFullClip,
+                    enabled = info != null,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun CropCard() {
+        val c = BenchTheme.colors
+        val hint = when (cropPreset) {
+            CropPreset.OFF -> "Keeps the original frame."
+            CropPreset.PORTRAIT -> "Centred 9:16 crop — ready for Shorts, Reels and TikTok."
+            CropPreset.SQUARE -> "Centred 1:1 crop."
+            CropPreset.LANDSCAPE -> "Centred 16:9 crop."
+            CropPreset.CUSTOM -> "Exact pixel crop, centred by default."
+        }
+        BenchCard {
+            SectionLabel("Crop")
+            Spacer(Modifier.height(8.dp))
+            BenchSegmented(
+                options = CropPreset.entries,
+                selected = cropPreset,
+                onSelect = { cropPreset = it },
+                label = { it.label },
+            )
+            Spacer(Modifier.height(7.dp))
+            Text(hint, color = c.tertiaryLabel, fontSize = 11.sp, lineHeight = 15.sp)
+
+            AnimatedVisibility(
+                visible = cropPreset == CropPreset.CUSTOM,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BenchField(
+                            value = customW,
+                            onValueChange = { customW = it.filter(Char::isDigit) },
+                            placeholder = "Full width",
+                            label = "Width",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BenchField(
+                            value = customH,
+                            onValueChange = { customH = it.filter(Char::isDigit) },
+                            placeholder = "Full height",
+                            label = "Height",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BenchField(
+                            value = customX,
+                            onValueChange = { customX = it.filter(Char::isDigit) },
+                            placeholder = "Centred",
+                            label = "X",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
+                        )
+                        BenchField(
+                            value = customY,
+                            onValueChange = { customY = it.filter(Char::isDigit) },
+                            placeholder = "Centred",
+                            label = "Y",
+                            keyboardType = KeyboardType.Number,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                     Text(
-                        if (expanded) "−" else "+",
-                        fontSize = 20.sp,
-                        color = MaterialTheme.colorScheme.primary,
+                        "Empty width/height uses the full frame. Empty X/Y centres the crop. Values snap to even numbers.",
+                        color = c.tertiaryLabel,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
                     )
                 }
-                if (expanded) {
-                    Column(
-                        Modifier.padding(start = 12.dp, end = 4.dp, bottom = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        if (folder.files.isEmpty()) {
-                            Text(
-                                "Empty",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        } else {
-                            folder.files.forEach { file ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        file.name,
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    TextButton(
-                                        onClick = { openFile(file) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text("Open", fontSize = 11.sp) }
-                                    TextButton(
-                                        onClick = { shareFile(file) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    ) { Text("Share", fontSize = 11.sp) }
+            }
+        }
+    }
+
+    @Composable
+    private fun AudioCard() {
+        val c = BenchTheme.colors
+        BenchCard {
+            SectionLabel("Audio")
+            Spacer(Modifier.height(8.dp))
+            BenchSegmented(
+                options = AudioMode.entries,
+                selected = audioMode,
+                onSelect = { audioMode = it },
+                label = { it.label },
+            )
+            Spacer(Modifier.height(7.dp))
+            Text(
+                "Saves a separate track from the same cut. AAC is small and edit-friendly; WAV is uncompressed. The video keeps its own audio.",
+                color = c.tertiaryLabel,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+            )
+        }
+    }
+
+    @Composable
+    private fun OutputCard() {
+        BenchCard {
+            SectionLabel("Output")
+            Spacer(Modifier.height(4.dp))
+            SettingToggleRow(
+                title = "Precise cut",
+                subtitle = "Re-encodes for exact frames. Slower than a lossless cut.",
+                checked = precise,
+                onChange = { precise = it },
+            )
+            BenchDivider()
+            SettingToggleRow(
+                title = "Contact sheet",
+                subtitle = "A 3×3 JPG preview saved with every clip.",
+                checked = makeSheet,
+                onChange = { makeSheet = it },
+            )
+        }
+    }
+
+    @Composable
+    private fun LabelsCard() {
+        val c = BenchTheme.colors
+        BenchCard {
+            SectionLabel("Labels for Claude")
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Written into the JSON manifest beside the clip.",
+                color = c.tertiaryLabel,
+                fontSize = 11.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            BenchField(
+                value = sceneField,
+                onValueChange = { sceneField = it },
+                placeholder = "prison_prologue",
+                label = "Scene",
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BenchField(
+                    value = characterField,
+                    onValueChange = { characterField = it },
+                    placeholder = "lucia",
+                    label = "Character",
+                    modifier = Modifier.weight(1f),
+                )
+                BenchField(
+                    value = actionField,
+                    onValueChange = { actionField = it },
+                    placeholder = "walks into the yard",
+                    label = "Action",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            BenchNote(
+                "JSON includes scene, character, action, quality, audio, start_time, end_time and review_status.",
+            )
+        }
+    }
+
+    private fun clipSubtitle(file: File, info: MediaInfo?): String {
+        if (info == null) return "${Util.bytes(file.length())} · reading clip info…"
+        return buildString {
+            append("${info.width}×${info.height}")
+            append(" · ${Util.shortClock(info.durationSec)}")
+            append(" · ${Util.bytes(file.length())}")
+            if (info.audioCodec.isBlank()) append(" · no audio")
+        }
+    }
+
+    @Composable
+    private fun ClipSheet(onDismiss: () -> Unit) {
+        val c = BenchTheme.colors
+        BenchSheet(onDismiss = onDismiss) {
+            SheetHeader(
+                title = "Choose footage",
+                subtitle = when {
+                    clips.isEmpty() -> "No videos in the library yet"
+                    else -> "${clips.size} videos · newest first"
+                },
+                onDone = onDismiss,
+            )
+            if (clips.isEmpty()) {
+                InlineEmpty(
+                    glyph = Glyph.Folder,
+                    title = "Nothing here yet",
+                    body = "Download a source on Get, or import a video from your phone.",
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 430.dp),
+                ) {
+                    items(clips, key = { it.absolutePath }) { file ->
+                        val active = file == selectedClip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (active) Modifier.background(c.accentSoft) else Modifier)
+                                .iosClickable {
+                                    selectClip(file)
+                                    onDismiss()
                                 }
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconTile(Glyph.Play, size = 34.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    file.name,
+                                    color = c.label,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    Util.bytes(file.length()),
+                                    color = c.secondaryLabel,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            if (active) {
+                                BenchIcon(Glyph.Check, tint = c.accent, size = 17.dp, stroke = 2.dp)
                             }
                         }
                     }
                 }
             }
-        }
-    }
-
-    @Composable
-    private fun JobPanel() {
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Working",
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                }
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                LogTail()
-                TextButton(onClick = ::cancelJob) { Text("Cancel job") }
-            }
-        }
-    }
-
-    @Composable
-    private fun LogTail() {
-        val tail = remember(logText) { logText.lines().takeLast(12).joinToString("\n") }
-        if (tail.isNotBlank()) {
-            Text(
-                tail,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                lineHeight = 13.sp,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-
-    @Composable
-    private fun ResultPanel() {
-        if (lastDone.isBlank()) return
-        val failed = lastDone.startsWith("FAILED")
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = if (failed) Color(0xFF3A1B1B) else Color(0xFF16291D),
-            ),
-        ) {
-            Text(
-                lastDone,
-                modifier = Modifier.padding(12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = if (failed) Color(0xFFFFB4AB) else Color(0xFFB7F0C0),
-            )
-        }
-    }
-
-    @Composable
-    private fun ToggleRow(
-        title: String,
-        subtitle: String,
-        checked: Boolean,
-        onChange: (Boolean) -> Unit,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            BenchDivider()
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                BenchButton(
+                    "Import a video",
+                    onClick = {
+                        onDismiss()
+                        importPicker.launch(arrayOf("video/*"))
+                    },
+                    glyph = Glyph.Folder,
+                    kind = BenchButtonKind.Secondary,
+                    enabled = !busy,
                 )
             }
-            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+
+    // ------------------------------------------------------------ Library tab
+
+    @Composable
+    private fun LibraryScreen() {
+        val c = BenchTheme.colors
+        var expanded by rememberSaveable { mutableStateOf<String?>(null) }
+        var fileSheet by remember { mutableStateOf<File?>(null) }
+        val totalFiles = folders.sumOf { it.files.size }
+        val totalBytes = folders.sumOf { it.bytes }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                ScreenHeader(
+                    kicker = "Step 3 of 3",
+                    title = "Library",
+                    subtitle = "Ten folders in one place. Tap any file to open, share or copy its path.",
+                )
+            }
+
+            item {
+                QuickBar {
+                    QuickAction("Refresh", Glyph.Update, onClick = ::refreshLibrary)
+                    QuickAction(
+                        "Copy path",
+                        Glyph.Copy,
+                        onClick = ::copyPath,
+                        enabled = rootPath.isNotBlank(),
+                    )
+                    QuickAction(
+                        "Claude brief",
+                        Glyph.Doc,
+                        onClick = ::exportBrief,
+                        enabled = !busy,
+                    )
+                    if (!allFiles) {
+                        QuickAction("Access", Glyph.Folder, onClick = ::openAllFilesSettings)
+                    }
+                }
+            }
+
+            if (!allFiles) {
+                item { StorageAccessCard(onOpenSettings = ::openAllFilesSettings) }
+            }
+
+            item {
+                BenchCard {
+                    Row(verticalAlignment = Alignment.Top) {
+                        IconTile(
+                            Glyph.Folder,
+                            tint = if (allFiles) c.accent else c.warning,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "On this phone",
+                                color = c.label,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                rootPath.ifBlank { "Preparing the library…" },
+                                color = c.secondaryLabel,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    BenchDivider()
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        StatColumn("${folders.size}", "Folders", Modifier.weight(1f))
+                        StatColumn("$totalFiles", "Files", Modifier.weight(1f))
+                        StatColumn(Util.bytes(totalBytes), "Size", Modifier.weight(1f))
+                    }
+                }
+            }
+
+            item {
+                SectionLabel("Folders", Modifier.padding(start = 4.dp, top = 2.dp))
+            }
+
+            if (folders.isEmpty()) {
+                item {
+                    BenchCard {
+                        InlineEmpty(
+                            glyph = Glyph.Folder,
+                            title = "No folders yet",
+                            body = "The ten library folders appear once the engine has started. Tap Refresh in a moment.",
+                        )
+                    }
+                }
+            } else {
+                item {
+                    BenchCard(contentPadding = PaddingValues(0.dp)) {
+                        folders.forEachIndexed { index, folder ->
+                            FolderRow(
+                                folder = folder,
+                                expanded = expanded == folder.name,
+                                onToggle = {
+                                    expanded = if (expanded == folder.name) null else folder.name
+                                },
+                                onFile = { fileSheet = it },
+                            )
+                            if (index != folders.lastIndex) {
+                                BenchDivider(startIndent = 62.dp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                BenchNote(
+                    "Files stay on this phone. Claude brief writes the analysis prompt and a folder index into 10_Claude_Reports_and_Manifests.",
+                )
+            }
+        }
+
+        fileSheet?.let { file ->
+            FileSheet(file = file, onDismiss = { fileSheet = null })
         }
     }
 
     @Composable
-    private fun FieldLabel(text: String) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    private fun FolderRow(
+        folder: FolderView,
+        expanded: Boolean,
+        onToggle: () -> Unit,
+        onFile: (File) -> Unit,
+    ) {
+        val c = BenchTheme.colors
+        val rotation by animateFloatAsState(
+            targetValue = if (expanded) 90f else 0f,
+            label = "folderChevron",
         )
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .iosClickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconTile(Glyph.Folder, size = 34.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        prettyFolderName(folder.name),
+                        color = c.label,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${folder.files.size} files · ${Util.bytes(folder.bytes)}",
+                        color = c.secondaryLabel,
+                        fontSize = 11.sp,
+                    )
+                }
+                BenchIcon(
+                    Glyph.ChevronRight,
+                    modifier = Modifier.rotate(rotation),
+                    tint = c.tertiaryLabel,
+                    size = 14.dp,
+                    stroke = 2.dp,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (folder.files.isEmpty()) {
+                        Text(
+                            "No files yet",
+                            color = c.tertiaryLabel,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp, bottom = 12.dp),
+                        )
+                    } else {
+                        folder.files.forEachIndexed { index, file ->
+                            FileRow(file = file, onClick = { onFile(file) })
+                            if (index != folder.files.lastIndex) {
+                                BenchDivider(startIndent = 62.dp)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+            }
+        }
     }
 
     @Composable
-    private fun TimeField(
-        value: String,
-        onChange: (String) -> Unit,
-        label: String,
-        modifier: Modifier = Modifier,
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onChange,
-            label = { Text(label) },
-            singleLine = true,
-            modifier = modifier,
-        )
+    private fun FileRow(file: File, onClick: () -> Unit) {
+        val c = BenchTheme.colors
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .iosClickable(onClick = onClick)
+                .padding(start = 62.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BenchIcon(Glyph.Doc, tint = c.secondaryLabel, size = 16.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    file.name,
+                    color = c.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(Util.bytes(file.length()), color = c.tertiaryLabel, fontSize = 10.sp)
+            }
+            BenchIcon(Glyph.ChevronRight, tint = c.tertiaryLabel, size = 12.dp, stroke = 2.dp)
+        }
     }
 
     @Composable
-    private fun DimensionField(
-        value: String,
-        onChange: (String) -> Unit,
-        label: String,
-        modifier: Modifier = Modifier,
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = { input -> onChange(input.filter { it.isDigit() }) },
-            label = { Text(label) },
-            singleLine = true,
-            modifier = modifier,
-        )
+    private fun FileSheet(file: File, onDismiss: () -> Unit) {
+        val folder = file.parentFile?.name.orEmpty()
+        BenchSheet(onDismiss = onDismiss) {
+            SheetHeader(
+                title = file.name,
+                subtitle = listOf(prettyFolderName(folder), Util.bytes(file.length()))
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · "),
+                onDone = onDismiss,
+            )
+            Spacer(Modifier.height(4.dp))
+            BenchDivider(startIndent = 20.dp)
+            SheetActionRow(
+                glyph = Glyph.Play,
+                title = "Open",
+                subtitle = "Play or view in another app",
+                onClick = {
+                    onDismiss()
+                    openFile(file)
+                },
+            )
+            BenchDivider(startIndent = 20.dp)
+            SheetActionRow(
+                glyph = Glyph.Share,
+                title = "Share",
+                subtitle = "Send to another app",
+                onClick = {
+                    onDismiss()
+                    shareFile(file)
+                },
+            )
+            BenchDivider(startIndent = 20.dp)
+            SheetActionRow(
+                glyph = Glyph.Copy,
+                title = "Copy path",
+                subtitle = "Paste into Claude Code or a file manager",
+                onClick = {
+                    onDismiss()
+                    copyFilePath(file)
+                },
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    // -------------------------------------------------------------- guide sheet
+
+    @Composable
+    private fun GuideSheet(onDismiss: () -> Unit) {
+        val c = BenchTheme.colors
+        BenchSheet(onDismiss = onDismiss) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 18.dp),
+            ) {
+                SheetHeader(
+                    title = "How it works",
+                    subtitle = "One small studio for GTA footage.",
+                    onDone = onDismiss,
+                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    NumberedStep(
+                        1,
+                        "Get",
+                        "Paste a link. Press Go or Preview to see the thumbnail, title, duration and estimated size. Pick a quality or just one section, then download.",
+                    )
+                    NumberedStep(
+                        2,
+                        "Studio",
+                        "Pick a clip, set the range, choose a crop and an audio export. Precise cut and contact sheets are one switch away. Originals are never modified.",
+                    )
+                    NumberedStep(
+                        3,
+                        "Library",
+                        "Everything lives in ten folders. Tap a file to open, share or copy its path. Claude brief writes the analysis prompt and folder index.",
+                    )
+
+                    BenchDivider()
+
+                    SectionLabel("Size estimates")
+                    Text(
+                        "Estimates come from the formats YouTube publishes. A section is scaled by its length, so the number is close but not exact — the saved file's real size appears when the download finishes.",
+                        color = c.secondaryLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+
+                    SectionLabel("Picture in picture")
+                    Text(
+                        "Tap the thumbnail to check the video. In the player, use the PiP button — or simply swipe home — to keep it playing in a floating window while you set up the edit.",
+                        color = c.secondaryLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+
+                    SectionLabel("Good quality")
+                    Text(
+                        "Best keeps the highest resolution the source offers. The 2160p, 1080p and 720p options only cap it; nothing is ever upscaled.",
+                        color = c.secondaryLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(c.warningSoft)
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        BenchIcon(Glyph.Warning, tint = c.warning, size = 16.dp, stroke = 1.8.dp)
+                        Text(
+                            "Only download footage you own or have permission to use. Footage Bench does not bypass DRM or remove watermarks.",
+                            color = c.label,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+
+                    Text(
+                        "Engine: ${if (engineReady) "ready" else engineStatus}",
+                        color = c.tertiaryLabel,
+                        fontSize = 10.sp,
+                    )
+                }
+            }
+        }
     }
 }
 
-private val BenchDark = darkColorScheme(
-    primary = Color(0xFFE8B44A),
-    onPrimary = Color(0xFF221A08),
-    primaryContainer = Color(0xFF4A3A12),
-    onPrimaryContainer = Color(0xFFFFE3A3),
-    secondary = Color(0xFF9BD5AC),
-    onSecondary = Color(0xFF0C2415),
-    background = Color(0xFF0E0F11),
-    onBackground = Color(0xFFECECEC),
-    surface = Color(0xFF17191D),
-    onSurface = Color(0xFFECECEC),
-    surfaceVariant = Color(0xFF23262C),
-    onSurfaceVariant = Color(0xFFB7BCC6),
-    outline = Color(0xFF4A4F58),
-    error = Color(0xFFFFB4AB),
-)
-
-@Composable
-private fun FootageBenchTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = BenchDark,
-        typography = Typography(),
-        content = content,
-    )
+private fun prettyFolderName(raw: String): String {
+    val text = raw.substringAfter('_', raw).replace('_', ' ').trim()
+    if (text.isEmpty()) return raw
+    return text.replaceFirstChar { it.uppercase(Locale.US) }
 }

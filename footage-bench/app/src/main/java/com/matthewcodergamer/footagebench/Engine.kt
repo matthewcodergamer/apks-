@@ -15,11 +15,11 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
-enum class Quality(val label: String, val selector: String) {
-    BEST("Best", "bv*+ba/b"),
-    UHD("2160p", "bv*[height<=2160]+ba/b[height<=2160]"),
-    FHD("1080p", "bv*[height<=1080]+ba/b[height<=1080]"),
-    HD("720p", "bv*[height<=720]+ba/b[height<=720]"),
+enum class Quality(val label: String, val selector: String, val capHeight: Int?) {
+    BEST("Best", "bv*+ba/b", null),
+    UHD("2160p", "bv*[height<=2160]+ba/b[height<=2160]", 2160),
+    FHD("1080p", "bv*[height<=1080]+ba/b[height<=1080]", 1080),
+    HD("720p", "bv*[height<=720]+ba/b[height<=720]", 720),
 }
 
 data class Paths(
@@ -44,6 +44,64 @@ data class MediaInfo(
     val videoCodec: String,
     val audioCodec: String,
 )
+
+data class SourceTrack(
+    val height: Int,
+    val tbrKbps: Double,
+    val bytes: Long,
+)
+
+/**
+ * Everything the link preview needs: title, artwork, duration and enough format
+ * information to estimate a download before it starts. Sizes are approximate
+ * because yt-dlp can only report what the source publishes.
+ */
+data class SourcePreview(
+    val url: String,
+    val pageUrl: String,
+    val videoId: String,
+    val isYouTube: Boolean,
+    val title: String,
+    val channel: String,
+    val durationSec: Double,
+    val thumbnail: String,
+    val maxHeight: Int,
+    val videoTracks: List<SourceTrack>,
+    val combinedTracks: List<SourceTrack>,
+    val audioBytes: Long,
+) {
+    val playable: Boolean get() = isYouTube && videoId.isNotBlank()
+
+    /** Estimated bytes for a quality cap, optionally scaled to a section. */
+    fun estimateBytes(
+        quality: Quality,
+        startSec: Double? = null,
+        endSec: Double? = null,
+    ): Long? {
+        val cap = quality.capHeight ?: Int.MAX_VALUE
+        val video = videoTracks
+            .filter { it.height <= cap && it.bytes > 0 }
+            .maxWithOrNull(compareBy({ it.height }, { it.tbrKbps }))
+        val combined = combinedTracks
+            .filter { it.height <= cap && it.bytes > 0 }
+            .maxWithOrNull(compareBy({ it.height }, { it.tbrKbps }))
+
+        val total = when {
+            video != null -> video.bytes + audioBytes.coerceAtLeast(0)
+            combined != null -> combined.bytes
+            else -> return null
+        }
+        if (total <= 0) return null
+
+        val ratio = if (
+            startSec != null && endSec != null &&
+            durationSec > 0 && endSec > startSec
+        ) {
+            ((endSec - startSec) / durationSec).coerceIn(0.0, 1.0)
+        } else 1.0
+        return (total * ratio).toLong().coerceAtLeast(1L)
+    }
+}
 
 data class DownloadOutcome(val file: File?, val stdout: String)
 
@@ -128,6 +186,131 @@ object Engine {
     }
 
     fun isReady(): Boolean = initialized
+
+    // ------------------------------------------------------------ link preview
+
+    /**
+     * Reads the video page without downloading the media. yt-dlp returns the
+     * same format list the downloader will choose from, which lets the UI show
+     * a thumbnail, duration and a size estimate for the selected section.
+     */
+    suspend fun probeSource(url: String): SourcePreview = withContext(Dispatchers.IO) {
+        check(initialized) { "Engine is still preparing" }
+        val request = YoutubeDLRequest(url.trim()).apply {
+            addOption("--dump-single-json")
+            addOption("--skip-download")
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "2")
+        }
+        val response = YoutubeDL.getInstance().execute(request)
+        val raw = response.out
+        val open = raw.indexOf('{')
+        val close = raw.lastIndexOf('}')
+        if (open < 0 || close <= open) {
+            error("No video details came back for this link")
+        }
+        parseSource(url.trim(), JSONObject(raw.substring(open, close + 1)))
+    }
+
+    private fun parseSource(url: String, json: JSONObject): SourcePreview {
+        val id = json.optString("id").trim()
+        val extractor = json.optString("extractor").lowercase(Locale.US)
+        val isYouTube = id.isNotBlank() &&
+            (extractor.contains("youtube") || url.contains("youtu", ignoreCase = true))
+
+        var duration = json.optDouble("duration", 0.0)
+        if (!duration.isFinite() || duration <= 0) {
+            duration = Util.parseTime(json.optString("duration_string")) ?: 0.0
+        }
+
+        val videoTracks = mutableListOf<SourceTrack>()
+        val combinedTracks = mutableListOf<SourceTrack>()
+        var bestAudioBytes = 0L
+        var bestAudioRate = -1.0
+
+        val formats = json.optJSONArray("formats")
+        if (formats != null) {
+            for (index in 0 until formats.length()) {
+                val format = formats.optJSONObject(index) ?: continue
+                val vcodec = format.optString("vcodec", "none")
+                val acodec = format.optString("acodec", "none")
+                val bytes = formatBytes(format, duration)
+
+                if (vcodec == "none" && acodec != "none") {
+                    val rate = format.optDouble("abr", 0.0)
+                        .takeIf { it.isFinite() && it > 0 }
+                        ?: format.optDouble("tbr", 0.0)
+                    if (bytes > 0 && rate > bestAudioRate) {
+                        bestAudioRate = rate
+                        bestAudioBytes = bytes
+                    }
+                    continue
+                }
+                if (vcodec == "none") continue
+
+                val height = format.optInt("height", 0)
+                if (height <= 0 || bytes <= 0) continue
+                val track = SourceTrack(
+                    height = height,
+                    tbrKbps = format.optDouble("tbr", 0.0).takeIf { it.isFinite() } ?: 0.0,
+                    bytes = bytes,
+                )
+                if (acodec == "none") videoTracks += track else combinedTracks += track
+            }
+        }
+
+        if (videoTracks.isEmpty() && combinedTracks.isEmpty()) {
+            val height = json.optInt("height", 0)
+            val bytes = formatBytes(json, duration)
+            if (height > 0 && bytes > 0) {
+                combinedTracks += SourceTrack(height, 0.0, bytes)
+            }
+        }
+
+        if (bestAudioBytes <= 0 && duration > 0) {
+            // yt-dlp normally reports audio size; this is a conservative fallback.
+            bestAudioBytes = (160_000.0 / 8.0 * duration).toLong()
+        }
+
+        val maxHeight = (videoTracks + combinedTracks).maxOfOrNull { it.height }
+            ?: json.optInt("height", 0)
+
+        var thumbnail = json.optString("thumbnail").trim()
+        if (thumbnail.isBlank() && isYouTube && id.isNotBlank()) {
+            thumbnail = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        }
+
+        return SourcePreview(
+            url = url,
+            pageUrl = json.optString("webpage_url").ifBlank { url },
+            videoId = id,
+            isYouTube = isYouTube,
+            title = json.optString("title").trim().ifBlank { "Untitled video" },
+            channel = json.optString("uploader")
+                .ifBlank { json.optString("channel") }
+                .ifBlank { json.optString("uploader_id") }
+                .trim(),
+            durationSec = if (duration.isFinite()) duration.coerceAtLeast(0.0) else 0.0,
+            thumbnail = thumbnail,
+            maxHeight = maxHeight,
+            videoTracks = videoTracks,
+            combinedTracks = combinedTracks,
+            audioBytes = bestAudioBytes,
+        )
+    }
+
+    private fun formatBytes(format: JSONObject, duration: Double): Long {
+        val exact = format.optLong("filesize", 0L)
+        if (exact > 0) return exact
+        val approx = format.optLong("filesize_approx", 0L)
+        if (approx > 0) return approx
+        val tbr = format.optDouble("tbr", 0.0)
+        return if (tbr.isFinite() && tbr > 0 && duration > 0) {
+            (tbr * 1000.0 / 8.0 * duration).toLong()
+        } else 0L
+    }
 
     // ---------------------------------------------------------------- download
 

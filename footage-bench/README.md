@@ -7,12 +7,15 @@ Android workstation for preparing GTA reference footage for Claude Code — on t
 
 ## What it does
 
+- **Preview before download**: paste a link to see the thumbnail, title, channel, duration and the estimated size — for the full video and for the selected section.
+- **In-app playback**: tap the thumbnail to check it is the right footage. Picture-in-picture keeps it playing while you set up the cut.
 - **Download** with yt-dlp: best native quality (up to 4K), optional time-range sections, metadata sidecar.
 - **Trim / crop** with FFmpeg: lossless fast cuts or precise re-encodes, 9:16 / 1:1 / 16:9 or custom crop.
 - **Clean audio** extraction: AAC 192k or WAV 48k, plus the original source is always kept.
 - **Contact sheets**: nine-frame previews so Claude can “see” a clip without opening the video.
 - **Claude handoff**: every edit gets a JSON manifest and the Library writes `CLAUDE_BRIEF.md`.
 - **Organised library**: the ten GTA folders are created automatically.
+- **iOS-style interface** with light and dark themes, one-handed quick actions and a job dock that shows exactly what is happening.
 
 It keeps the source resolution, frame rate and audio quality. It never upscales, bypasses DRM or removes watermarks. Only download footage you own or have permission to use.
 
@@ -36,9 +39,11 @@ Grant **All files access** in the Library tab so the folder is visible in Docume
 
 ## Phone workflow
 
-1. **Get** — paste a URL, pick quality, optionally enter `Start`/`End` timestamps, download. Or import a video from the phone.
+1. **Get** — paste a link (or press Enter) to preview it: thumbnail, title, duration and the estimated download size for the full video and your chosen section. Pick the quality or trim the section, then download.
 2. **Studio** — choose the clip, set the range, crop, choose audio, enable the contact sheet, add scene/character/action labels, process.
 3. **Library** — open or share results, tap **Claude brief**, then point Claude Code at the library folder.
+
+Tap the preview thumbnail to check the footage. The player has a picture-in-picture button (or just swipe home on Android 12+), so it keeps playing while you set up the edit.
 
 Example manifest (`10_Claude_Reports_and_Manifests/*.json`):
 
@@ -57,7 +62,7 @@ Example manifest (`10_Claude_Reports_and_Manifests/*.json`):
 
 ## Build
 
-GitHub Actions builds, tests and signs the APK on every push to `main` and publishes it to the `latest` release. See `.github/workflows/build-apk.yml`.
+GitHub Actions builds, tests and signs the APK on every push that touches `footage-bench/` and publishes it to the `footage-bench-latest` release. See `.github/workflows/footage-bench.yml`.
 
 Locally (with Android SDK 35 and JDK 17):
 

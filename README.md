@@ -1,5 +1,7 @@
 # Turbo VPN — ad removal, VIP unlock, and 4.3.2.2 analysis
 
+> **Footage Bench** — Android GTA footage workstation (yt-dlp downloads, trim/crop, clean audio, Claude manifests): [download FootageBench.apk](https://github.com/matthewcodergamer/apks-/releases/download/footage-bench-latest/FootageBench.apk) · [docs](footage-bench/README.md)
+
 ## Download
 
 Latest patched build:
