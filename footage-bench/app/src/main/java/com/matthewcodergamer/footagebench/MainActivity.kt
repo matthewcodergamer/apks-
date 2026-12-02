@@ -898,7 +898,7 @@ class MainActivity : ComponentActivity() {
                             val sourceDuration = activePreview?.durationSec?.takeIf { it > 0.0 } ?: 0.0
                             val startSeconds = Util.parseTime(sectionStart)?.coerceIn(0.0, sourceDuration) ?: 0.0
                             val endSeconds = Util.parseTime(sectionEnd)?.coerceIn(0.0, sourceDuration)
-                                ?: sourceDuration.coerceAtMost(30.0)
+                                ?: sourceDuration
                             if (sourceDuration > 0.0) {
                                 Text(
                                     "Drag either handle to choose the exact section",
