@@ -286,8 +286,11 @@ class MainActivity : ComponentActivity() {
         if (sectionMode) {
             val start = Util.parseTime(sectionStart)
             val end = Util.parseTime(sectionEnd)
-            if (start == null || end == null || end <= start) {
-                toast("Section needs a valid start and end (for example 0:10 and 0:40)")
+            val duration = previewForCurrentUrl()?.durationSec ?: 0.0
+            if (start == null || end == null || end <= start ||
+                (duration > 0.0 && (start >= duration || end > duration))
+            ) {
+                toast("Choose a valid section within the video's duration")
                 return
             }
             section = start to end
@@ -902,7 +905,14 @@ class MainActivity : ComponentActivity() {
                         title = "Section only",
                         subtitle = "Download just one moment instead of the whole video",
                         checked = sectionMode,
-                        onChange = { sectionMode = it },
+                        onChange = { enabled ->
+                            sectionMode = enabled
+                            if (enabled) {
+                                sectionStart = "00:00:00"
+                                val duration = activePreview?.durationSec ?: 30.0
+                                sectionEnd = Util.shortClock(duration.coerceAtMost(30.0))
+                            }
+                        },
                     )
 
                     AnimatedVisibility(
