@@ -144,7 +144,7 @@ object Engine {
         val sources = paths(context).sources
         val request = YoutubeDLRequest(url.trim())
         request.addOption("-f", quality.selector)
-        request.addOption("--merge-output-format", "mp4")
+        request.addOption("--merge-output-format", "mp4/mkv")
         request.addOption("-o", File(sources, "%(title).80B [%(id)s].%(ext)s").absolutePath)
         request.addOption("--no-playlist")
         request.addOption("--no-mtime")
@@ -351,7 +351,16 @@ object Engine {
         val cropFilter = req.crop?.let { "crop=${it.w}:${it.h}:${it.x}:${it.y}" }
         val reencode = req.precise || cropFilter != null
         val suffix = if (cropFilter != null) "_crop" else ""
-        val outVideo = Util.uniqueFile(p.processed, "${base}_${stamp}${suffix}.mp4")
+        // Matroska carries codecs that MP4 cannot; keep the source's container for lossless cuts.
+        val container = if (reencode) {
+            "mp4"
+        } else {
+            when (req.input.extension.lowercase(Locale.US)) {
+                "webm", "mkv" -> "mkv"
+                else -> "mp4"
+            }
+        }
+        val outVideo = Util.uniqueFile(p.processed, "${base}_${stamp}${suffix}.$container")
 
         onLine("Source: ${req.input.name} (${req.sourceWidth}x${req.sourceHeight})")
         onLine("Range: ${Util.shortClock(req.startSec)} → ${Util.shortClock(req.endSec)}")
@@ -374,7 +383,8 @@ object Engine {
             videoArgs += listOf("-to", String.format(Locale.US, "%.3f", req.endSec))
             videoArgs += listOf("-i", req.input.absolutePath)
             videoArgs += listOf("-map", "0:v:0", "-map", "0:a?")
-            videoArgs += listOf("-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart")
+            videoArgs += listOf("-c", "copy", "-avoid_negative_ts", "make_zero")
+            if (container == "mp4") videoArgs += listOf("-movflags", "+faststart")
         }
         videoArgs += outVideo.absolutePath
 
