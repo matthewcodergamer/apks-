@@ -186,9 +186,25 @@ object Engine {
         FFmpeg.getInstance().init(app)
         YoutubeDL.getInstance().init(app)
         paths(app)
+
+        // YouTube changes frequently break older extractors. Check the recommended
+        // yt-dlp nightly channel at startup; never block app startup if offline.
+        val updateStatus = runCatching {
+            val before = YoutubeDL.getInstance().version(app)
+            YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.NIGHTLY)
+            val after = YoutubeDL.getInstance().version(app)
+            when {
+                after.isNullOrBlank() -> "yt-dlp update checked"
+                before == after -> "yt-dlp $after (up to date)"
+                else -> "yt-dlp updated: ${before ?: "bundled"} → $after"
+            }
+        }.getOrElse { error ->
+            val bundled = runCatching { YoutubeDL.getInstance().version(app) }.getOrNull()
+            "yt-dlp update unavailable; using ${bundled ?: "bundled version"} (${error.message ?: "offline"})"
+        }
+
         initialized = true
-        val version = runCatching { YoutubeDL.getInstance().version(app) }.getOrNull()
-        "Engine ready · yt-dlp ${version ?: "bundled"}"
+        "Engine ready · $updateStatus"
     }
 
     fun isReady(): Boolean = initialized
@@ -439,7 +455,9 @@ object Engine {
 
     suspend fun updateDownloader(context: Context): String = withContext(Dispatchers.IO) {
         val before = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
-        YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
+        // Nightly is yt-dlp's recommended channel for regular users because
+        // stable releases can lag behind extractor fixes when sites change.
+        YoutubeDL.getInstance().updateYoutubeDL(context, YoutubeDL.UpdateChannel.NIGHTLY)
         val after = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
         "yt-dlp updated: ${before ?: "bundled"} → ${after ?: "latest"}"
     }
