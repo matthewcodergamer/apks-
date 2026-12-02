@@ -547,6 +547,7 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Collect a source", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            if (!allFiles) PermissionCard()
             Text(
                 "Paste a video link. The downloader keeps the best native quality the source offers — it never upscales.",
                 style = MaterialTheme.typography.bodySmall,
