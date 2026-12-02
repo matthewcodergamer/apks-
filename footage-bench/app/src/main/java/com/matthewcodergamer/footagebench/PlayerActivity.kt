@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -155,8 +157,9 @@ private fun PlayerScreen(
 ) {
     val context = LocalContext.current
     var failed by remember { mutableStateOf(false) }
+    var pageLoaded by remember { mutableStateOf(false) }
     val embedUrl = remember(videoId) {
-        "https://www.youtube.com/embed/$videoId?autoplay=1&playsinline=1&rel=0&modestbranding=1"
+        "https://www.youtube.com/embed/$videoId?autoplay=0&playsinline=1&controls=1&rel=0&modestbranding=1"
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -166,10 +169,25 @@ private fun PlayerScreen(
                     setBackgroundColor(android.graphics.Color.BLACK)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.mediaPlaybackRequiresUserGesture = true
                     settings.loadsImagesAutomatically = true
-                    webChromeClient = WebChromeClient()
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.setSupportMultipleWindows(false)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            if (newProgress >= 90) pageLoaded = true
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                            pageLoaded = false
+                            failed = false
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            pageLoaded = true
+                        }
                         override fun onReceivedError(
                             view: WebView?,
                             request: WebResourceRequest?,
@@ -195,6 +213,17 @@ private fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (!pageLoaded && !failed && !inPip) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
+                Text("Loading YouTube player…", color = Color.White, fontSize = 13.sp)
+            }
+        }
 
         if (!inPip) {
             Row(

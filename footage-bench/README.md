@@ -39,11 +39,13 @@ Grant **All files access** in the Library tab so the folder is visible in Docume
 
 ## Phone workflow
 
-1. **Get** — paste a link (or press Enter) to preview it: thumbnail, title, duration and the estimated download size for the full video and your chosen section. Pick the quality or trim the section, then download.
+1. **Get** — paste a link (or press Enter) to preview it: thumbnail, title, duration and the estimated download size. Pick the quality, then enable section-only mode and drag the two timeline handles. Numeric start/end fields accept digits without separators (for example `1234` becomes `00:12:34`).
 2. **Studio** — choose the clip, set the range, crop, choose audio, enable the contact sheet, add scene/character/action labels, process.
 3. **Library** — open or share results, tap **Claude brief**, then point Claude Code at the library folder.
 
 Tap the preview thumbnail to check the footage. The player has a picture-in-picture button (or just swipe home on Android 12+), so it keeps playing while you set up the edit.
+
+Section downloads are staged in a private temporary folder and only moved into the library after a non-empty video file is verified. Fragment concurrency and FFmpeg filter threads are limited to reduce memory pressure on lower-RAM phones. This is a stability improvement, not a substitute for real-device stress testing.
 
 Example manifest (`10_Claude_Reports_and_Manifests/*.json`):
 

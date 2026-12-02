@@ -324,32 +324,79 @@ object Engine {
         onLine: (String) -> Unit,
     ): DownloadOutcome = withContext(Dispatchers.IO) {
         check(initialized) { "Engine is still preparing" }
-        val sources = paths(context).sources
-        val request = YoutubeDLRequest(url.trim())
-        request.addOption("-f", quality.selector)
-        request.addOption("--merge-output-format", "mp4/mkv")
-        request.addOption("-o", File(sources, "%(title).80B [%(id)s].%(ext)s").absolutePath)
-        request.addOption("--no-playlist")
-        request.addOption("--no-mtime")
-        request.addOption("--write-info-json")
-        request.addOption("--no-simulate")
-        request.addOption("--print", "after_move:filepath")
+        require((startSec == null) == (endSec == null)) { "Both section boundaries are required" }
         if (startSec != null && endSec != null) {
-            request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
-            request.addOption("--force-keyframes-at-cuts")
+            require(startSec >= 0.0 && endSec > startSec) { "Invalid section range" }
         }
 
-        val response = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { progress, eta, line ->
-            onProgress((progress / 100f).coerceIn(0f, 1f))
-            if (!line.isNullOrBlank()) onLine(line)
-        }
+        val sources = paths(context).sources
+        // Stage each job privately. A failed/cancelled section must never be mistaken
+        // for a completed download or expose a half-written file in the library.
+        val staging = File(sources, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
+        check(staging.mkdirs()) { "Could not create a temporary download folder" }
+        try {
+            val request = YoutubeDLRequest(url.trim())
+            request.addOption("-f", quality.selector)
+            request.addOption("--merge-output-format", "mp4/mkv")
+            request.addOption("-o", File(staging, "%(title).80B [%(id)s].%(ext)s").absolutePath)
+            request.addOption("--no-playlist")
+            request.addOption("--no-mtime")
+            request.addOption("--write-info-json")
+            request.addOption("--no-simulate")
+            request.addOption("--no-overwrites")
+            request.addOption("--retries", "3")
+            request.addOption("--fragment-retries", "3")
+            request.addOption("--socket-timeout", "25")
+            request.addOption("--concurrent-fragments", "2")
+            request.addOption("--print", "after_move:filepath")
+            if (startSec != null && endSec != null) {
+                request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
+                // Avoid a full re-encode at every cut on low-memory phones. The cut
+                // may land on the nearest keyframe, but downloads stay much lighter.
+            }
 
-        val printed = response.out.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .lastOrNull { File(it).isFile }
-        val file = printed?.let(::File) ?: newestVideo(sources)
-        DownloadOutcome(file, response.out)
+            onLine(if (startSec != null) "Downloading selected section with low-memory settings…" else "Downloading with low-memory settings…")
+            val response = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
+                onProgress((percent / 100f).coerceIn(0f, 1f))
+                if (!line.isNullOrBlank()) onLine(line)
+            }
+
+            val printed = response.out.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .lastOrNull { candidate ->
+                    val file = File(candidate)
+                    file.isFile && file.length() > 0L && file.extension.lowercase(Locale.US) in VIDEO_EXTS
+                }
+            val downloaded = printed?.let(::File) ?: staging.walkTopDown()
+                .filter { it.isFile && it.length() > 0L && it.extension.lowercase(Locale.US) in VIDEO_EXTS }
+                .maxByOrNull { it.lastModified() }
+                ?: throw IllegalStateException("yt-dlp finished without producing a video file")
+            val destination = Util.uniqueFile(sources, downloaded.name)
+            if (!downloaded.renameTo(destination)) {
+                downloaded.copyTo(destination, overwrite = false)
+                downloaded.delete()
+            }
+            if (!destination.isFile || destination.length() <= 0L) {
+                destination.delete()
+                throw IllegalStateException("Downloaded video could not be saved")
+            }
+            // Keep yt-dlp's metadata sidecar beside the finished source when present.
+            val metadata = File(downloaded.absolutePath + ".info.json")
+            if (metadata.isFile) {
+                val metadataDestination = File(destination.absolutePath + ".info.json")
+                runCatching {
+                    if (!metadata.renameTo(metadataDestination)) {
+                        metadata.copyTo(metadataDestination, overwrite = false)
+                        metadata.delete()
+                    }
+                }.onFailure { onLine("Metadata sidecar could not be moved: ${it.message}") }
+            }
+            onProgress(1f)
+            DownloadOutcome(destination, response.out)
+        } finally {
+            staging.deleteRecursively()
+        }
     }
 
     fun cancelDownload() {
@@ -474,7 +521,13 @@ object Engine {
         onProgress: (Float) -> Unit,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val command = mutableListOf(ffmpegBin(context).absolutePath, "-hide_banner", "-nostdin", "-y")
+        val command = mutableListOf(
+            ffmpegBin(context).absolutePath,
+            "-hide_banner", "-nostdin", "-y",
+            // Keep FFmpeg from spawning a large worker pool on 4 GB phones.
+            "-filter_threads", "1",
+            "-filter_complex_threads", "1",
+        )
         command.addAll(args)
         onLine("$ ffmpeg ${args.joinToString(" ")}")
 
@@ -516,7 +569,10 @@ object Engine {
     }
 
     fun cancelFfmpeg() {
-        activeProcess.get()?.destroy()
+        activeProcess.getAndSet(null)?.let { process ->
+            runCatching { process.destroy() }
+            if (process.isAlive) runCatching { process.destroyForcibly() }
+        }
     }
 
     // ------------------------------------------------------------------- edit
