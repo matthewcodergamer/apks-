@@ -331,7 +331,7 @@ class MainActivity : ComponentActivity() {
 
     private fun startDownloaderUpdate() {
         launchJob {
-            log("Updating yt-dlp from GitHub…")
+            log("Checking for the latest yt-dlp nightly…")
             Engine.updateDownloader(this@MainActivity)
         }
     }
