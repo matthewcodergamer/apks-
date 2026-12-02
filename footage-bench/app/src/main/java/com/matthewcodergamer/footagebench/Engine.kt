@@ -510,7 +510,13 @@ object Engine {
         onProgress: (Float) -> Unit,
         onLine: (String) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val command = mutableListOf(ffmpegBin(context).absolutePath, "-hide_banner", "-nostdin", "-y")
+        val command = mutableListOf(
+            ffmpegBin(context).absolutePath,
+            "-hide_banner", "-nostdin", "-y",
+            // Keep FFmpeg from spawning a large worker pool on 4 GB phones.
+            "-filter_threads", "1",
+            "-filter_complex_threads", "1",
+        )
         command.addAll(args)
         onLine("$ ffmpeg ${args.joinToString(" ")}")
 
@@ -552,7 +558,10 @@ object Engine {
     }
 
     fun cancelFfmpeg() {
-        activeProcess.get()?.destroy()
+        activeProcess.getAndSet(null)?.let { process ->
+            runCatching { process.destroy() }
+            if (process.isAlive) runCatching { process.destroyForcibly() }
+        }
     }
 
     // ------------------------------------------------------------------- edit
