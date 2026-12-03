@@ -210,6 +210,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Keep a long download's partial data so the next tap can resume it.
+        Engine.cancelDownload(keepPartial = true)
         appScope.cancel()
         DownloadService.stop(this)
         super.onDestroy()
@@ -1068,11 +1070,11 @@ class MainActivity : ComponentActivity() {
                             onPlay = ::openPreviewPlayer,
                         )
                     }
+                }
+            }
 
-                    Spacer(Modifier.height(16.dp))
-                    BenchDivider()
-                    Spacer(Modifier.height(16.dp))
-
+            item {
+                BenchCard {
                     SectionLabel("Download as")
                     Spacer(Modifier.height(8.dp))
                     BenchSegmented(

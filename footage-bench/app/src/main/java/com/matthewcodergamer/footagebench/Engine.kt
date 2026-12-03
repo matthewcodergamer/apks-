@@ -324,6 +324,7 @@ object Engine {
             addOption("--no-warnings")
             addOption("--socket-timeout", "20")
             addOption("--retries", "3")
+            addOption("--retry-sleep", "2")
             useCookies(context, clean)
         }
 
@@ -525,6 +526,7 @@ object Engine {
                 addOption("--no-overwrites")
                 addOption("--retries", "10")
                 addOption("--fragment-retries", "10")
+                addOption("--retry-sleep", "2")
                 addOption("--socket-timeout", "30")
                 // A few parallel fragments make section and long downloads much
                 // faster without the memory spike of dozens of connections.
