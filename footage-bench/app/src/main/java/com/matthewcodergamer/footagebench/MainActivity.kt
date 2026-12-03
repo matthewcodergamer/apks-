@@ -304,7 +304,7 @@ class MainActivity : ComponentActivity() {
         val previewTitle = previewForCurrentUrl()?.title.orEmpty()
         val chosenName = outputName.trim().ifBlank { previewTitle }
             .ifBlank { "footage_${System.currentTimeMillis()}" }
-        val safeName = Util.slug(chosenName.substringBeforeLast('.', chosenName))
+        val safeName = Util.slug(chosenName)
         val expected = previewForCurrentUrl()?.estimateBytes(
             quality,
             section?.first,

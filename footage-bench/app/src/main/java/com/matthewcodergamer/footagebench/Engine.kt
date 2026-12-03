@@ -149,6 +149,8 @@ object Engine {
 
     val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
 
+    private val AUDIO_EXTS = setOf("mp3", "m4a", "aac", "wav", "opus", "ogg", "flac")
+
     @Volatile
     private var initialized = false
 
@@ -369,9 +371,16 @@ object Engine {
         downloadCancelled = false
         val destinationDir = if (mode == DownloadMode.AUDIO_ONLY) p.audio else p.sources
         ensureFreeSpace(destinationDir, expectedBytes)
-        val safeName = Util.slug(requestedName.substringBeforeLast('.', requestedName))
-            .ifBlank { "footage" }
-            .take(80)
+        // Strip only a real media extension, so a name like "take 2.5" keeps its dot.
+        val requested = requestedName.trim().ifBlank { "footage" }
+        val requestedExt = requested.substringAfterLast('.', "").lowercase(Locale.US)
+        val requestedBase =
+            if (requestedExt in VIDEO_EXTS || requestedExt in AUDIO_EXTS) {
+                requested.substringBeforeLast('.')
+            } else {
+                requested
+            }
+        val safeName = Util.slug(requestedBase).ifBlank { "footage" }.take(80)
         val staging = File(destinationDir, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
         check(staging.mkdirs()) { "Could not create a temporary download folder" }
         try {
