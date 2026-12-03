@@ -51,7 +51,7 @@ class UtilTest {
         assertEquals("0:00.0", Util.preciseLabel(0.0))
         assertEquals("0:12.4", Util.preciseLabel(12.44))
         assertEquals("1:02:03.5", Util.preciseLabel(3723.46))
-        assertEquals("0:07.0", Util.preciseLabel(-3.0))
+        assertEquals("0:00.0", Util.preciseLabel(-3.0))
     }
 
     @Test
