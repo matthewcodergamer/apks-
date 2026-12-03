@@ -460,9 +460,15 @@ object Engine {
                 throw IllegalStateException("Downloaded file could not be saved")
             }
             // Keep yt-dlp's metadata sidecar beside the finished source when present.
-            val metadata = File(downloaded.absolutePath + ".info.json")
-            if (metadata.isFile) {
-                val metadataDestination = File(destination.absolutePath + ".info.json")
+            // yt-dlp names it after the output base, not after the media extension.
+            val metadata = staging.listFiles()
+                ?.filter { it.isFile && it.name.lowercase(Locale.US).endsWith(".info.json") }
+                ?.maxByOrNull { it.lastModified() }
+            if (metadata != null) {
+                val metadataDestination = File(
+                    destination.parentFile,
+                    destination.nameWithoutExtension + ".info.json",
+                )
                 runCatching {
                     if (!metadata.renameTo(metadataDestination)) {
                         metadata.copyTo(metadataDestination, overwrite = false)
