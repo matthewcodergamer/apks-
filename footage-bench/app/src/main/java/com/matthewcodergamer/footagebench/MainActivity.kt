@@ -146,7 +146,7 @@ class MainActivity : ComponentActivity() {
 
     private val playerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
+            if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
             val data = result.data ?: return@registerForActivityResult
             val start = data.getDoubleExtra(PlayerActivity.EXTRA_MARK_START, -1.0)
                 .takeIf { it >= 0.0 }

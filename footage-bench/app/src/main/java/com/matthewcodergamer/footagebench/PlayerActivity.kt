@@ -120,7 +120,14 @@ class PlayerActivity : ComponentActivity() {
         val data = Intent()
         markStart?.let { data.putExtra(EXTRA_MARK_START, it) }
         markEnd?.let { data.putExtra(EXTRA_MARK_END, it) }
-        setResult(if (markStart != null || markEnd != null) RESULT_OK else RESULT_CANCELED, data)
+        setResult(
+            if (markStart != null || markEnd != null) {
+                android.app.Activity.RESULT_OK
+            } else {
+                android.app.Activity.RESULT_CANCELED
+            },
+            data,
+        )
         super.finish()
     }
 
