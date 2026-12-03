@@ -9,8 +9,9 @@ Android workstation for preparing GTA reference footage for Claude Code — on t
 
 - **Preview before download**: paste a link to see the thumbnail, title, channel, duration and the estimated size — for the full video and for the selected section, in every download mode.
 - **In-app playback**: tap the thumbnail for YouTube's real player inside the app, with a loading state, fullscreen, picture-in-picture and a retry panel instead of a black screen. It sends YouTube the required app Referer, which is what blocked playback before.
+- **Mark from the player**: while watching, a live one-decimal time readout sits under the video. Tap **Mark start** and **Mark end** at the exact moments, then **Use section** — the timeline and both time fields fill in automatically.
 - **Download** with yt-dlp as **video + audio**, **video only** or **audio only (MP3)**, either the whole video or one section. Best native quality (up to 4K), optional file name, metadata sidecar.
-- **Draggable section picker**: drag either handle, drag the selected region or tap the track. Start, selected length and end update live.
+- **Draggable section picker**: drag either handle, drag the selected region or tap the track. Start, selected length and end update live, and marks taken in the player land here.
 - **Digits-only time fields**: type `7` for `0:07`, `1234` for `12:34`, `12345` for `1:23:45`. No colons needed.
 - **Trim / crop** with FFmpeg: lossless fast cuts or precise re-encodes, 9:16 / 1:1 / 16:9 or custom crop. Downloads can be named before saving; edits are auto-named from source, range and crop.
 - **Clean audio** extraction: AAC 192k or WAV 48k, plus the original source is always kept.

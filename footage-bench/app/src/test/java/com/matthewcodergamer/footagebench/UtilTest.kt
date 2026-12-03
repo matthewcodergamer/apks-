@@ -35,6 +35,26 @@ class UtilTest {
     }
 
     @Test
+    fun buildsSectionsFromPlayerMarks() {
+        assertEquals(10.0 to 20.0, Util.sectionFromMarks(10.0, 20.0, 100.0))
+        assertEquals(10.0 to 40.0, Util.sectionFromMarks(10.0, null, 100.0))
+        assertEquals(5.0 to 20.0, Util.sectionFromMarks(null, 20.0, 100.0))
+        assertEquals(95.0 to 100.0, Util.sectionFromMarks(95.0, null, 100.0))
+        assertEquals(0.0 to 10.0, Util.sectionFromMarks(null, 10.0, 10.0))
+        assertNull(Util.sectionFromMarks(10.0, 5.0, 100.0))
+        assertNull(Util.sectionFromMarks(null, null, 100.0))
+        assertNull(Util.sectionFromMarks(100.0, null, 100.0))
+    }
+
+    @Test
+    fun formatsLivePlayerPosition() {
+        assertEquals("0:00.0", Util.preciseLabel(0.0))
+        assertEquals("0:12.4", Util.preciseLabel(12.44))
+        assertEquals("1:02:03.5", Util.preciseLabel(3723.46))
+        assertEquals("0:07.0", Util.preciseLabel(-3.0))
+    }
+
+    @Test
     fun formatsTypedDigitsWithoutColons() {
         assertEquals("", Util.typedClock(""))
         assertEquals("0:07", Util.typedClock("7"))

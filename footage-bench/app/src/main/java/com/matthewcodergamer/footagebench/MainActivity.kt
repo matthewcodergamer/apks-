@@ -85,6 +85,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.ceil
 import java.io.File
 import java.net.URL
 import java.util.Locale
@@ -141,6 +142,17 @@ class MainActivity : ComponentActivity() {
     private val importPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             uri?.let { importSource(it) }
+        }
+
+    private val playerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
+            val data = result.data ?: return@registerForActivityResult
+            val start = data.getDoubleExtra(PlayerActivity.EXTRA_MARK_START, -1.0)
+                .takeIf { it >= 0.0 }
+            val end = data.getDoubleExtra(PlayerActivity.EXTRA_MARK_END, -1.0)
+                .takeIf { it >= 0.0 }
+            applyPlayerMarks(start, end)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -427,7 +439,7 @@ class MainActivity : ComponentActivity() {
     private fun openPreviewPlayer() {
         val source = previewForCurrentUrl() ?: return
         if (source.playable) {
-            startActivity(
+            playerLauncher.launch(
                 Intent(this, PlayerActivity::class.java)
                     .putExtra(PlayerActivity.EXTRA_VIDEO_ID, source.videoId)
                     .putExtra(PlayerActivity.EXTRA_TITLE, source.title),
@@ -435,6 +447,28 @@ class MainActivity : ComponentActivity() {
         } else {
             openExternal(source.pageUrl.ifBlank { source.url })
         }
+    }
+
+    /**
+     * Applies the start/end marks captured while watching. One mark is enough:
+     * a lone start gets a 30 s section, a lone end gets the 15 s before it.
+     */
+    private fun applyPlayerMarks(startMark: Double?, endMark: Double?) {
+        val duration = previewForCurrentUrl()?.durationSec ?: 0.0
+        val section = Util.sectionFromMarks(startMark, endMark, duration)
+        if (section == null) {
+            if (startMark != null && endMark != null) {
+                toast("The end mark must come after the start mark")
+            } else if (startMark != null || endMark != null) {
+                toast("That mark is too close to the end of the video")
+            }
+            return
+        }
+        sectionMode = true
+        sectionStart = Util.timeLabel(section.first)
+        sectionEnd = Util.timeLabel(ceil(section.second))
+        toast("Section ${sectionStart} – ${sectionEnd}")
+        log("Section set from the player: ${sectionStart}–${sectionEnd}")
     }
 
     private fun openExternal(link: String) {
@@ -994,7 +1028,7 @@ class MainActivity : ComponentActivity() {
                                 BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
                             }
                             Text(
-                                "Drag the handles, or type digits only — 7 becomes 0:07 and 1234 becomes 12:34. The end is exclusive.",
+                                "Drag the handles, type digits only (7 becomes 0:07), or play the video and mark Start and End there.",
                                 color = c.tertiaryLabel,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
@@ -2076,9 +2110,9 @@ class MainActivity : ComponentActivity() {
                         lineHeight = 17.sp,
                     )
 
-                    SectionLabel("Picture in picture")
+                    SectionLabel("Preview and marks")
                     Text(
-                        "Tap the thumbnail to check the video. In the player, use the PiP button — or simply swipe home — to keep it playing in a floating window while you set up the edit.",
+                        "Tap the thumbnail to watch. While it plays, tap Mark start and Mark end at the exact moments, then Use section to fill in the timeline. The PiP button — or swiping home — keeps it playing in a floating window.",
                         color = c.secondaryLabel,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,

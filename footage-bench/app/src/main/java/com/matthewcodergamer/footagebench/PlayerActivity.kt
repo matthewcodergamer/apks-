@@ -27,11 +27,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,17 +60,21 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Focused preview player built on YouTube's official embed page. The page is
  * loaded with an app-ID Referer because YouTube rejects WebView requests that
  * send none (error 153), which is what produced the old black screen. Play,
  * pause, seek and captions are YouTube's own controls; the app adds loading,
- * fullscreen, retry and picture-in-picture around them.
+ * fullscreen, retry, picture-in-picture and start/end marks taken from the
+ * live playback position.
  */
 class PlayerActivity : ComponentActivity() {
 
     private var inPip by mutableStateOf(false)
+    private var markStart by mutableStateOf<Double?>(null)
+    private var markEnd by mutableStateOf<Double?>(null)
     private var webView: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,12 +103,25 @@ class PlayerActivity : ComponentActivity() {
                     videoId = videoId,
                     title = title,
                     inPip = inPip,
+                    markStart = markStart,
+                    markEnd = markEnd,
+                    onMarkStart = { markStart = it },
+                    onMarkEnd = { markEnd = it },
                     onReady = { webView = it },
                     onClose = { finish() },
                     onPip = ::enterPip,
                 )
             }
         }
+    }
+
+    /** Returns the marks (if any) to the editor when the player closes. */
+    override fun finish() {
+        val data = Intent()
+        markStart?.let { data.putExtra(EXTRA_MARK_START, it) }
+        markEnd?.let { data.putExtra(EXTRA_MARK_END, it) }
+        setResult(if (markStart != null || markEnd != null) RESULT_OK else RESULT_CANCELED, data)
+        super.finish()
     }
 
     private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
@@ -153,6 +173,8 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_TITLE = "video_title"
+        const val EXTRA_MARK_START = "mark_start"
+        const val EXTRA_MARK_END = "mark_end"
 
         /**
          * YouTube requires the Referer of a WebView embed to be the app ID.
@@ -167,6 +189,10 @@ private fun PlayerScreen(
     videoId: String,
     title: String,
     inPip: Boolean,
+    markStart: Double?,
+    markEnd: Double?,
+    onMarkStart: (Double) -> Unit,
+    onMarkEnd: (Double) -> Unit,
     onReady: (WebView) -> Unit,
     onClose: () -> Unit,
     onPip: () -> Unit,
@@ -178,6 +204,8 @@ private fun PlayerScreen(
     var pageLoaded by remember { mutableStateOf(false) }
     var timedOut by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var currentTime by remember { mutableStateOf(0.0) }
+    var timeKnown by remember { mutableStateOf(false) }
     val headers = remember { mapOf("Referer" to PlayerActivity.APP_REFERER) }
     val embedUrl = remember(videoId) {
         "https://www.youtube.com/embed/$videoId" +
@@ -195,6 +223,22 @@ private fun PlayerScreen(
         if (!pageLoaded && !failed && !timedOut) {
             delay(20_000)
             if (!pageLoaded && !failed) timedOut = true
+        }
+    }
+
+    // YouTube's own player page exposes time on #movie_player. Polling it keeps
+    // the official controls and avoids a custom iframe bridge.
+    LaunchedEffect(pageLoaded) {
+        if (!pageLoaded) return@LaunchedEffect
+        while (isActive) {
+            webView?.evaluateJavascript(TIME_SCRIPT) { raw ->
+                val seconds = raw?.trim()?.trim('"')?.toDoubleOrNull()
+                if (seconds != null && seconds >= 0.0) {
+                    currentTime = seconds
+                    timeKnown = true
+                }
+            }
+            delay(500)
         }
     }
 
@@ -223,168 +267,288 @@ private fun PlayerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    setBackgroundColor(android.graphics.Color.BLACK)
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.mediaPlaybackRequiresUserGesture = true
-                    settings.loadsImagesAutomatically = true
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.setSupportMultipleWindows(false)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                            if (newProgress >= 90) pageLoaded = true
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(
-                            view: WebView?,
-                            url: String?,
-                            favicon: android.graphics.Bitmap?,
-                        ) {
-                            pageLoaded = false
-                            failed = false
-                            timedOut = false
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            pageLoaded = true
-                        }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: WebResourceError?,
-                        ) {
-                            if (request?.isForMainFrame == true) failed = true
-                        }
-
-                        override fun onReceivedHttpError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            errorResponse: WebResourceResponse?,
-                        ) {
-                            if (request?.isForMainFrame == true &&
-                                (errorResponse?.statusCode ?: 0) >= 400
-                            ) {
-                                failed = true
+    Column(Modifier.fillMaxSize().background(Color.Black)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = true
+                        settings.loadsImagesAutomatically = true
+                        settings.javaScriptCanOpenWindowsAutomatically = false
+                        settings.setSupportMultipleWindows(false)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                if (newProgress >= 90) pageLoaded = true
                             }
                         }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(
+                                view: WebView?,
+                                url: String?,
+                                favicon: android.graphics.Bitmap?,
+                            ) {
+                                pageLoaded = false
+                                failed = false
+                                timedOut = false
+                                timeKnown = false
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                pageLoaded = true
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?,
+                            ) {
+                                if (request?.isForMainFrame == true) failed = true
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?,
+                            ) {
+                                if (request?.isForMainFrame == true &&
+                                    (errorResponse?.statusCode ?: 0) >= 400
+                                ) {
+                                    failed = true
+                                }
+                            }
+                        }
+                        loadUrl(embedUrl, headers)
+                    }.also {
+                        webView = it
+                        onReady(it)
                     }
-                    loadUrl(embedUrl, headers)
-                }.also {
-                    webView = it
-                    onReady(it)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
 
-        if (!pageLoaded && !failed && !timedOut && !inPip) {
-            Column(
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
-                Text("Loading YouTube player…", color = Color.White, fontSize = 13.sp)
-            }
-        }
-
-        if (!inPip && !failed && !timedOut) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent),
-                        ),
-                    )
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PlayerCircleButton(Glyph.Close, onClose)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    title.ifBlank { "Preview" },
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.width(8.dp))
-                PlayerCircleButton(
-                    Glyph.Fullscreen,
-                    onClick = { fullscreen = !fullscreen },
-                )
-                Spacer(Modifier.width(6.dp))
-                PlayerCircleButton(Glyph.Pip, onPip)
-            }
-        }
-
-        if ((failed || timedOut) && !inPip) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.92f)),
-                contentAlignment = Alignment.Center,
-            ) {
+            if (!pageLoaded && !failed && !timedOut && !inPip) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(28.dp),
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
+                    Text("Loading YouTube player…", color = Color.White, fontSize = 13.sp)
+                }
+            }
+
+            if (!inPip && !failed && !timedOut) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent),
+                            ),
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PlayerCircleButton(Glyph.Close, onClose)
+                    Spacer(Modifier.width(10.dp))
                     Text(
-                        "Preview unavailable",
+                        title.ifBlank { "Preview" },
                         color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        if (timedOut) {
-                            "The player took too long to load. Check your connection and try again."
-                        } else {
-                            "YouTube would not load this video in the app. Check your connection, " +
-                                "or open it in YouTube to watch it there."
-                        },
-                        color = Color(0xFFD1D1D6),
                         fontSize = 14.sp,
-                        lineHeight = 19.sp,
-                        textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.size(4.dp))
-                    BenchButton("Try again", onClick = ::retry, glyph = Glyph.Update)
-                    BenchButton(
-                        "Open in YouTube",
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(
-                                        Intent.ACTION_VIEW,
-                                        Uri.parse("https://www.youtube.com/watch?v=$videoId"),
-                                    ),
-                                )
-                            }
-                        },
-                        glyph = Glyph.Play,
-                        kind = BenchButtonKind.Secondary,
+                    Spacer(Modifier.width(8.dp))
+                    PlayerCircleButton(
+                        Glyph.Fullscreen,
+                        onClick = { fullscreen = !fullscreen },
                     )
-                    BenchButton(
-                        "Back",
-                        onClick = onClose,
-                        glyph = Glyph.Close,
-                        kind = BenchButtonKind.Secondary,
-                    )
+                    Spacer(Modifier.width(6.dp))
+                    PlayerCircleButton(Glyph.Pip, onPip)
+                }
+            }
+
+            if ((failed || timedOut) && !inPip) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.92f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "Preview unavailable",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            if (timedOut) {
+                                "The player took too long to load. Check your connection and try again."
+                            } else {
+                                "YouTube would not load this video in the app. Check your connection, " +
+                                    "or open it in YouTube to watch it there."
+                            },
+                            color = Color(0xFFD1D1D6),
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.size(4.dp))
+                        BenchButton("Try again", onClick = ::retry, glyph = Glyph.Update)
+                        BenchButton(
+                            "Open in YouTube",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            Uri.parse("https://www.youtube.com/watch?v=$videoId"),
+                                        ),
+                                    )
+                                }
+                            },
+                            glyph = Glyph.Play,
+                            kind = BenchButtonKind.Secondary,
+                        )
+                        BenchButton(
+                            "Back",
+                            onClick = onClose,
+                            glyph = Glyph.Close,
+                            kind = BenchButtonKind.Secondary,
+                        )
+                    }
                 }
             }
         }
+
+        if (!inPip && !failed && !timedOut && pageLoaded) {
+            PlayerMarkBar(
+                currentTime = currentTime,
+                timeKnown = timeKnown,
+                markStart = markStart,
+                markEnd = markEnd,
+                onMarkStart = { if (timeKnown) onMarkStart(currentTime) },
+                onMarkEnd = { if (timeKnown) onMarkEnd(currentTime) },
+                onUse = onClose,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerMarkBar(
+    currentTime: Double,
+    timeKnown: Boolean,
+    markStart: Double?,
+    markEnd: Double?,
+    onMarkStart: () -> Unit,
+    onMarkEnd: () -> Unit,
+    onUse: () -> Unit,
+) {
+    val accent = BenchTheme.colors.accent
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF121214))
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "NOW",
+                    color = Color(0xFF8E8E93),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.8.sp,
+                )
+                Text(
+                    if (timeKnown) Util.preciseLabel(currentTime) else "0:00.0",
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            MarkPill(
+                label = markStart?.let { "Start ${Util.timeLabel(it)}" } ?: "Mark start",
+                active = markStart != null,
+                accent = accent,
+                onClick = onMarkStart,
+            )
+            Spacer(Modifier.width(8.dp))
+            MarkPill(
+                label = markEnd?.let { "End ${Util.timeLabel(it)}" } ?: "Mark end",
+                active = markEnd != null,
+                accent = accent,
+                onClick = onMarkEnd,
+            )
+        }
+        if (markStart != null && markEnd != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .iosClickable(onClick = onUse)
+                    .padding(vertical = 11.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BenchIcon(Glyph.Check, tint = Color.Black, size = 14.dp, stroke = 2.dp)
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "Use ${Util.timeLabel(markStart)} – ${Util.timeLabel(markEnd)}",
+                    color = Color.Black,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkPill(
+    label: String,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(19.dp))
+            .background(
+                if (active) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f),
+            )
+            .iosClickable(onClick = onClick)
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (active) {
+            BenchIcon(Glyph.Check, tint = accent, size = 12.dp, stroke = 2.dp)
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            label,
+            color = if (active) accent else Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
@@ -401,3 +565,7 @@ private fun PlayerCircleButton(glyph: Glyph, onClick: () -> Unit) {
         BenchIcon(glyph, tint = Color.White, size = 18.dp, stroke = 2.dp)
     }
 }
+
+private const val TIME_SCRIPT =
+    "(function(){try{var p=document.getElementById('movie_player');" +
+        "return p&&p.getCurrentTime?p.getCurrentTime():-1}catch(e){return -1}})()"

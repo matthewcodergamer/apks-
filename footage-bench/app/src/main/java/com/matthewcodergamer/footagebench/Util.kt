@@ -66,6 +66,43 @@ object Util {
     }
 
     /**
+     * Turns the player's start/end marks into a section. One mark is enough:
+     * a lone start gets 30 s, a lone end gets the 15 s before it. Returns null
+     * for an empty, reversed or out-of-range choice.
+     */
+    fun sectionFromMarks(
+        startMark: Double?,
+        endMark: Double?,
+        duration: Double,
+    ): Pair<Double, Double>? {
+        if (startMark == null && endMark == null) return null
+        if (startMark != null && endMark != null && endMark <= startMark) return null
+        var start = startMark
+        var end = endMark
+        if (start == null && end != null) start = (end - 15.0).coerceAtLeast(0.0)
+        if (end == null && start != null) {
+            end = if (duration > start) duration.coerceAtMost(start + 30.0) else start + 30.0
+        }
+        if (start == null || end == null) return null
+        if (duration > 0.0) end = end.coerceAtMost(duration)
+        return if (end > start) start to end else null
+    }
+
+    /** One-decimal label for the live player position: 0:12.4 or 1:02:03.5. */
+    fun preciseLabel(seconds: Double): String {
+        val tenths = (seconds.coerceAtLeast(0.0) * 10.0).roundToLong()
+        val hours = tenths / 36_000
+        val minutes = (tenths % 36_000) / 600
+        val wholeSeconds = (tenths % 600) / 10
+        val fraction = tenths % 10
+        return if (hours > 0) {
+            String.format(Locale.US, "%d:%02d:%02d.%d", hours, minutes, wholeSeconds, fraction)
+        } else {
+            String.format(Locale.US, "%d:%02d.%d", minutes, wholeSeconds, fraction)
+        }
+    }
+
+    /**
      * Formats a stream of digits typed without colons, right-aligned like a
      * stopwatch: 7 -> 0:07, 1234 -> 12:34, 12345 -> 1:23:45. Values that
      * overflow seconds/minutes carry upward instead of showing 0:71.
