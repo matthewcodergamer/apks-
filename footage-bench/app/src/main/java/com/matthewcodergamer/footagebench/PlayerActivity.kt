@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -446,8 +447,28 @@ private fun PlayerScreen(
                 timeKnown = timeKnown,
                 markStart = markStart,
                 markEnd = markEnd,
-                onMarkStart = { if (timeKnown) onMarkStart(currentTime) },
-                onMarkEnd = { if (timeKnown) onMarkEnd(currentTime) },
+                onMarkStart = {
+                    if (timeKnown) {
+                        onMarkStart(currentTime)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Let the video play for a second, then mark",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
+                onMarkEnd = {
+                    if (timeKnown) {
+                        onMarkEnd(currentTime)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Let the video play for a second, then mark",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
                 onUse = onClose,
             )
         }
