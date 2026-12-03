@@ -88,12 +88,14 @@ internal fun RangeTimeline(
                 .height(46.dp)
                 .pointerInput(duration > MIN_RANGE_SEC, enabled) {
                     if (!enabled || durationNow <= MIN_RANGE_SEC) return@pointerInput
-                    fun xOf(sec: Double) =
-                        ((sec / durationNow) * size.width).toFloat()
+                    // Match the 14 dp inset the track is drawn with, otherwise a
+                    // grabbed handle jumps to a slightly different time.
+                    val inset = 14.dp.toPx()
+                    val usable = (size.width - 2f * inset).coerceAtLeast(1f)
+                    fun xOf(sec: Double) = inset + ((sec / durationNow) * usable).toFloat()
 
                     fun secOf(x: Float) =
-                        ((x / size.width.coerceAtLeast(1).toFloat()) * durationNow)
-                            .coerceIn(0.0, durationNow)
+                        (((x - inset) / usable) * durationNow).coerceIn(0.0, durationNow)
 
                     fun nearest(x: Float): DragTarget {
                         val sx = xOf(startNow)
@@ -149,10 +151,11 @@ internal fun RangeTimeline(
                 }
                 .pointerInput(duration > MIN_RANGE_SEC, enabled) {
                     if (!enabled || durationNow <= MIN_RANGE_SEC) return@pointerInput
-                    fun xOf(sec: Double) = ((sec / durationNow) * size.width).toFloat()
+                    val inset = 14.dp.toPx()
+                    val usable = (size.width - 2f * inset).coerceAtLeast(1f)
+                    fun xOf(sec: Double) = inset + ((sec / durationNow) * usable).toFloat()
                     fun secOf(x: Float) =
-                        ((x / size.width.coerceAtLeast(1).toFloat()) * durationNow)
-                            .coerceIn(0.0, durationNow)
+                        (((x - inset) / usable) * durationNow).coerceIn(0.0, durationNow)
 
                     detectTapGestures { pos ->
                         val sx = xOf(startNow)

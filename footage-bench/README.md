@@ -12,7 +12,7 @@ Android workstation for preparing GTA reference footage for Claude Code — on t
 - **Download** with yt-dlp as **video + audio**, **video only** or **audio only (MP3)**, either the whole video or one section. Best native quality (up to 4K), optional file name, metadata sidecar.
 - **Draggable section picker**: drag either handle, drag the selected region or tap the track. Start, selected length and end update live.
 - **Digits-only time fields**: type `7` for `0:07`, `1234` for `12:34`, `12345` for `1:23:45`. No colons needed.
-- **Trim / crop** with FFmpeg: lossless fast cuts or precise re-encodes, 9:16 / 1:1 / 16:9 or custom crop. Name the output before processing.
+- **Trim / crop** with FFmpeg: lossless fast cuts or precise re-encodes, 9:16 / 1:1 / 16:9 or custom crop. Downloads can be named before saving; edits are auto-named from source, range and crop.
 - **Clean audio** extraction: AAC 192k or WAV 48k, plus the original source is always kept.
 - **Contact sheets**: nine-frame previews so Claude can “see” a clip without opening the video.
 - **Claude handoff**: every edit gets a JSON manifest and the Library writes `CLAUDE_BRIEF.md`.
