@@ -64,12 +64,12 @@ class DownloadService : Service() {
      * kept and the next tap resumes it.
      */
     override fun onTimeout(startId: Int) {
-        runCatching { Engine.cancelDownload() }
+        runCatching { Engine.cancelDownload(keepPartial = true) }
         stopSelf()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        runCatching { Engine.cancelDownload() }
+        runCatching { Engine.cancelDownload(keepPartial = true) }
         stopSelf()
     }
 

@@ -163,6 +163,9 @@ class MainActivity : ComponentActivity() {
             uri?.let { importCookies(it) }
         }
 
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     private val youtubeLoginLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
@@ -303,6 +306,12 @@ class MainActivity : ComponentActivity() {
         lastDone = ""
         lastServiceUpdate = 0L
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
         DownloadService.start(this, "Working…")
         appScope.launch {
             try {
@@ -972,6 +981,7 @@ class MainActivity : ComponentActivity() {
                         onValueChange = {
                             url = it
                             previewError = ""
+                            authRequired = false
                         },
                         placeholder = "Paste a YouTube or video link",
                         keyboardType = KeyboardType.Uri,

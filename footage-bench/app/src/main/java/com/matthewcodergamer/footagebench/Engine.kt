@@ -165,6 +165,9 @@ object Engine {
     @Volatile
     private var downloadCancelled = false
 
+    @Volatile
+    private var keepPartialOnCancel = false
+
     private val activeProcess = AtomicReference<Process?>(null)
 
     fun allFiles(context: Context): Boolean =
@@ -295,7 +298,9 @@ object Engine {
         return lines.size
     }
 
-    private fun YoutubeDLRequest.useCookies(context: Context) {
+    /** Adds the saved session only for YouTube links, never for other sites. */
+    private fun YoutubeDLRequest.useCookies(context: Context, url: String) {
+        if (!isYouTube(url)) return
         val file = cookiesFile(context)
         if (file.isFile && file.length() > 0L) {
             addOption("--cookies", file.absolutePath)
@@ -319,7 +324,7 @@ object Engine {
             addOption("--no-warnings")
             addOption("--socket-timeout", "20")
             addOption("--retries", "3")
-            useCookies(context)
+            useCookies(context, clean)
         }
 
         var lastFailure = ""
@@ -525,7 +530,7 @@ object Engine {
                 // faster without the memory spike of dozens of connections.
                 addOption("--concurrent-fragments", fragmentCount(context).toString())
                 addOption("--print", "after_move:filepath")
-                useCookies(context)
+                useCookies(context, url)
                 if (startSec != null && endSec != null) {
                     addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
                 }
@@ -611,7 +616,7 @@ object Engine {
             // A cancelled or brand-new failed job has nothing worth keeping.
             // A failed long download keeps its fragments so the next try resumes.
             val hasData = staging.listFiles()?.any { it.isFile && it.length() > 0L } == true
-            keepPartial = hasData && !downloadCancelled
+            keepPartial = hasData && (!downloadCancelled || keepPartialOnCancel)
             throw t
         } finally {
             if (!keepPartial) staging.deleteRecursively()
@@ -635,7 +640,8 @@ object Engine {
         }
     }
 
-    fun cancelDownload() {
+    fun cancelDownload(keepPartial: Boolean = false) {
+        keepPartialOnCancel = keepPartial
         downloadCancelled = true
         runCatching { YoutubeDL.getInstance().destroyProcessById(DOWNLOAD_ID) }
     }
