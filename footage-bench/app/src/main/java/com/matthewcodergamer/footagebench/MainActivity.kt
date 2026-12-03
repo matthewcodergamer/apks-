@@ -466,7 +466,10 @@ class MainActivity : ComponentActivity() {
         }
         sectionMode = true
         sectionStart = Util.timeLabel(section.first)
-        sectionEnd = Util.timeLabel(ceil(section.second))
+        val endSeconds = ceil(section.second)
+        sectionEnd = Util.timeLabel(
+            if (duration > 0.0) minOf(endSeconds, duration) else endSeconds,
+        )
         toast("Section ${sectionStart} – ${sectionEnd}")
         log("Section set from the player: ${sectionStart}–${sectionEnd}")
     }
