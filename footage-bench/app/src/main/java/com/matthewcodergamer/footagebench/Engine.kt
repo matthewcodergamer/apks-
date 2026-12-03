@@ -247,9 +247,11 @@ object Engine {
         val file = cookiesFile(context)
         if (!file.isFile) return 0
         return runCatching {
-            file.lineSequence().count { line ->
-                (line.startsWith("#HttpOnly_") || !line.startsWith("#")) &&
-                    line.contains("youtube.com") && line.count { it == '\t' } >= 6
+            file.useLines { lines ->
+                lines.count { line ->
+                    (line.startsWith("#HttpOnly_") || !line.startsWith("#")) &&
+                        line.contains("youtube.com") && line.count { it == '\t' } >= 6
+                }
             }
         }.getOrDefault(0)
     }
@@ -330,7 +332,7 @@ object Engine {
             null
         }
         if (finished == null || finished.exitCode != 0) {
-            if (isYouTube(clean) && isBotCheck(lastFailure)) {
+            if (isYouTube(clean) && needsYouTubeAuth(lastFailure)) {
                 throw YouTubeAuthRequiredException(authMessage(context))
             }
             throw IllegalStateException(friendlyError(lastFailure, "", finished?.exitCode ?: -1))
@@ -550,7 +552,7 @@ object Engine {
 
             if (downloadCancelled) throw IllegalStateException("Download cancelled")
             if (finished == null || finished.exitCode != 0) {
-                if (isYouTube(url) && isBotCheck(lastFailure)) {
+                if (isYouTube(url) && needsYouTubeAuth(lastFailure)) {
                     throw YouTubeAuthRequiredException(authMessage(context))
                 }
                 throw IllegalStateException(
@@ -666,11 +668,20 @@ object Engine {
         }
     }
 
-    private fun isBotCheck(text: String): Boolean {
+    /**
+     * Recognises every yt-dlp message that a signed-in YouTube session fixes:
+     * the bot check, expired cookies and age/account gates. Only ever applied
+     * to YouTube links, so a generic "sign in" from another site is ignored.
+     */
+    private fun needsYouTubeAuth(text: String): Boolean {
         val lower = text.lowercase(Locale.US)
         return "not a bot" in lower ||
             "sign in to confirm" in lower ||
-            "sign in to continue" in lower
+            "sign in to continue" in lower ||
+            "cookies are no longer valid" in lower ||
+            "login required" in lower ||
+            "confirm your age" in lower ||
+            "age-restricted" in lower
     }
 
     private fun ensureFreeSpace(dir: File, expectedBytes: Long?, alreadyOnDisk: Long = 0L) {

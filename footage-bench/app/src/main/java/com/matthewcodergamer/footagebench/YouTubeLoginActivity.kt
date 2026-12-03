@@ -118,13 +118,11 @@ class YouTubeLoginActivity : ComponentActivity() {
             manager.getCookie("https://www.youtube.com"),
             manager.getCookie("https://m.youtube.com"),
         ).filterNotNull().joinToString("; ")
-        val google = listOf(
-            manager.getCookie("https://accounts.google.com"),
-            manager.getCookie("https://www.google.com"),
-        ).filterNotNull().joinToString("; ")
+        // Only YouTube cookies are stored. Google-account cookies are not needed
+        // by yt-dlp and keeping them would widen what a stolen app file exposes.
         val count = Engine.saveCookieHeader(
             this,
-            mapOf(".youtube.com" to youtube, ".google.com" to google),
+            mapOf(".youtube.com" to youtube),
         )
         finishing = false
         if (count <= 0 || !hasSessionCookie(youtube)) {
@@ -234,13 +232,13 @@ class YouTubeLoginActivity : ComponentActivity() {
                                     url: String?,
                                     favicon: android.graphics.Bitmap?,
                                 ) {
-                                    currentUrl = url.orEmpty()
-                                    pageLoading = true
+                                    this@YouTubeLoginActivity.currentUrl = url.orEmpty()
+                                    this@YouTubeLoginActivity.pageLoading = true
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    currentUrl = url.orEmpty()
-                                    pageLoading = false
+                                    this@YouTubeLoginActivity.currentUrl = url.orEmpty()
+                                    this@YouTubeLoginActivity.pageLoading = false
                                     val cookies = CookieManager.getInstance()
                                         .getCookie(url) ?: ""
                                     if (shouldCapture(url.orEmpty(), cookies)) {
@@ -253,15 +251,17 @@ class YouTubeLoginActivity : ComponentActivity() {
                                     request: WebResourceRequest?,
                                     error: android.webkit.WebResourceError?,
                                 ) {
-                                    if (request?.isForMainFrame == true) pageLoading = false
+                                    if (request?.isForMainFrame == true) {
+                                        this@YouTubeLoginActivity.pageLoading = false
+                                    }
                                 }
 
                                 override fun onRenderProcessGone(
                                     view: WebView?,
                                     detail: RenderProcessGoneDetail?,
                                 ): Boolean {
-                                    pageLoading = false
-                                    captureFailed = true
+                                    this@YouTubeLoginActivity.pageLoading = false
+                                    this@YouTubeLoginActivity.captureFailed = true
                                     return true
                                 }
                             }
