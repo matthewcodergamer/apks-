@@ -30,6 +30,32 @@ class UtilTest {
         assertEquals("01:02:03", Util.clock(3723.9))
         assertEquals("01:02:03.500", Util.longClock(3723.5))
         assertEquals("010203", Util.stamp(3723.0))
+        assertEquals("1:02:03", Util.timeLabel(3723.9))
+        assertEquals("12:34", Util.timeLabel(754.0))
+    }
+
+    @Test
+    fun formatsTypedDigitsWithoutColons() {
+        assertEquals("", Util.typedClock(""))
+        assertEquals("0:07", Util.typedClock("7"))
+        assertEquals("0:12", Util.typedClock("12"))
+        assertEquals("1:23", Util.typedClock("123"))
+        assertEquals("12:34", Util.typedClock("1234"))
+        assertEquals("1:23:45", Util.typedClock("12345"))
+        assertEquals("12:34:56", Util.typedClock("123456"))
+    }
+
+    @Test
+    fun typedClockAcceptsAlreadyFormattedText() {
+        assertEquals("0:07", Util.typedClock("0:07"))
+        assertEquals("12:34", Util.typedClock("12:34"))
+        assertEquals("1:23:45", Util.typedClock("1:23:45"))
+    }
+
+    @Test
+    fun typedClockCarriesOverflow() {
+        assertEquals("1:11", Util.typedClock("71"))
+        assertEquals("1:16:01", Util.typedClock("7561"))
     }
 
     @Test

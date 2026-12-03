@@ -2,6 +2,7 @@ package com.matthewcodergamer.footagebench
 
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
@@ -34,6 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,12 +53,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
 
 /**
- * Small, focused preview player. Uses YouTube's official embed page in a
- * WebView so the app never has to touch YouTube's protected streams. The
- * activity supports picture-in-picture, which keeps the check playing while
- * the user switches back to Footage Bench.
+ * Focused preview player built on YouTube's official embed page. The page is
+ * loaded with an app-ID Referer because YouTube rejects WebView requests that
+ * send none (error 153), which is what produced the old black screen. Play,
+ * pause, seek and captions are YouTube's own controls; the app adds loading,
+ * fullscreen, retry and picture-in-picture around them.
  */
 class PlayerActivity : ComponentActivity() {
 
@@ -66,6 +74,8 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(window, window.decorView)
+            .isAppearanceLightStatusBars = false
 
         val videoId = intent.getStringExtra(EXTRA_VIDEO_ID)?.trim().orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
@@ -143,6 +153,12 @@ class PlayerActivity : ComponentActivity() {
     companion object {
         const val EXTRA_VIDEO_ID = "video_id"
         const val EXTRA_TITLE = "video_title"
+
+        /**
+         * YouTube requires the Referer of a WebView embed to be the app ID.
+         * Without it the player loads a black frame and reports error 153.
+         */
+        const val APP_REFERER = "https://com.matthewcodergamer.footagebench"
     }
 }
 
@@ -156,10 +172,55 @@ private fun PlayerScreen(
     onPip: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
+    var webView by remember { mutableStateOf<WebView?>(null) }
     var failed by remember { mutableStateOf(false) }
     var pageLoaded by remember { mutableStateOf(false) }
+    var timedOut by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    val headers = remember { mapOf("Referer" to PlayerActivity.APP_REFERER) }
     val embedUrl = remember(videoId) {
-        "https://www.youtube.com/embed/$videoId?autoplay=0&playsinline=1&controls=1&rel=0&modestbranding=1"
+        "https://www.youtube.com/embed/$videoId" +
+            "?autoplay=0&playsinline=1&controls=1&rel=0&modestbranding=1&fs=0"
+    }
+
+    fun retry() {
+        pageLoaded = false
+        failed = false
+        timedOut = false
+        webView?.loadUrl(embedUrl, headers)
+    }
+
+    LaunchedEffect(pageLoaded, failed, timedOut) {
+        if (!pageLoaded && !failed && !timedOut) {
+            delay(20_000)
+            if (!pageLoaded && !failed) timedOut = true
+        }
+    }
+
+    LaunchedEffect(fullscreen) {
+        if (activity == null) return@LaunchedEffect
+        val window = activity.window
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (fullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (activity != null) {
+                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -180,14 +241,20 @@ private fun PlayerScreen(
                         }
                     }
                     webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        override fun onPageStarted(
+                            view: WebView?,
+                            url: String?,
+                            favicon: android.graphics.Bitmap?,
+                        ) {
                             pageLoaded = false
                             failed = false
+                            timedOut = false
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             pageLoaded = true
                         }
+
                         override fun onReceivedError(
                             view: WebView?,
                             request: WebResourceRequest?,
@@ -208,13 +275,16 @@ private fun PlayerScreen(
                             }
                         }
                     }
-                    loadUrl(embedUrl)
-                }.also(onReady)
+                    loadUrl(embedUrl, headers)
+                }.also {
+                    webView = it
+                    onReady(it)
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )
 
-        if (!pageLoaded && !failed && !inPip) {
+        if (!pageLoaded && !failed && !timedOut && !inPip) {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -225,7 +295,7 @@ private fun PlayerScreen(
             }
         }
 
-        if (!inPip) {
+        if (!inPip && !failed && !timedOut) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -238,7 +308,7 @@ private fun PlayerScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                PlayerCircleButton(Glyph.Close, "Close preview", onClose)
+                PlayerCircleButton(Glyph.Close, onClose)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     title.ifBlank { "Preview" },
@@ -250,15 +320,20 @@ private fun PlayerScreen(
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
-                PlayerCircleButton(Glyph.Pip, "Picture in picture", onPip)
+                PlayerCircleButton(
+                    Glyph.Fullscreen,
+                    onClick = { fullscreen = !fullscreen },
+                )
+                Spacer(Modifier.width(6.dp))
+                PlayerCircleButton(Glyph.Pip, onPip)
             }
         }
 
-        if (failed && !inPip) {
+        if ((failed || timedOut) && !inPip) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.86f)),
+                    .background(Color.Black.copy(alpha = 0.92f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -273,13 +348,19 @@ private fun PlayerScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "YouTube would not play this video in the app. Open it in YouTube to check it, then come back and download.",
+                        if (timedOut) {
+                            "The player took too long to load. Check your connection and try again."
+                        } else {
+                            "YouTube would not load this video in the app. Check your connection, " +
+                                "or open it in YouTube to watch it there."
+                        },
                         color = Color(0xFFD1D1D6),
                         fontSize = 14.sp,
                         lineHeight = 19.sp,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.size(4.dp))
+                    BenchButton("Try again", onClick = ::retry, glyph = Glyph.Update)
                     BenchButton(
                         "Open in YouTube",
                         onClick = {
@@ -293,6 +374,7 @@ private fun PlayerScreen(
                             }
                         },
                         glyph = Glyph.Play,
+                        kind = BenchButtonKind.Secondary,
                     )
                     BenchButton(
                         "Back",
@@ -307,7 +389,7 @@ private fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerCircleButton(glyph: Glyph, label: String, onClick: () -> Unit) {
+private fun PlayerCircleButton(glyph: Glyph, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(44.dp)

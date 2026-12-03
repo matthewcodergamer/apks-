@@ -78,11 +78,12 @@ data class SourcePreview(
 ) {
     val playable: Boolean get() = isYouTube && videoId.isNotBlank()
 
-    /** Estimated bytes for a quality cap, optionally scaled to a section. */
+    /** Estimated bytes for a quality cap and download mode, optionally scaled to a section. */
     fun estimateBytes(
         quality: Quality,
         startSec: Double? = null,
         endSec: Double? = null,
+        mode: DownloadMode = DownloadMode.VIDEO_AUDIO,
     ): Long? {
         val cap = quality.capHeight ?: Int.MAX_VALUE
         val video = videoTracks
@@ -92,10 +93,14 @@ data class SourcePreview(
             .filter { it.height <= cap && it.bytes > 0 }
             .maxWithOrNull(compareBy({ it.height }, { it.tbrKbps }))
 
-        val total = when {
-            video != null -> video.bytes + audioBytes.coerceAtLeast(0)
-            combined != null -> combined.bytes
-            else -> return null
+        val total = when (mode) {
+            DownloadMode.AUDIO_ONLY -> audioBytes.takeIf { it > 0 } ?: return null
+            DownloadMode.VIDEO_ONLY -> video?.bytes ?: combined?.bytes ?: return null
+            DownloadMode.VIDEO_AUDIO -> when {
+                video != null -> video.bytes + audioBytes.coerceAtLeast(0)
+                combined != null -> combined.bytes
+                else -> return null
+            }
         }
         if (total <= 0) return null
 
@@ -146,6 +151,9 @@ object Engine {
 
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var downloadCancelled = false
 
     private val activeProcess = AtomicReference<Process?>(null)
 
@@ -208,6 +216,9 @@ object Engine {
     }
 
     fun isReady(): Boolean = initialized
+
+    fun downloaderVersion(context: Context): String? =
+        runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
 
     // ------------------------------------------------------------ link preview
 
@@ -344,6 +355,7 @@ object Engine {
         requestedName: String,
         startSec: Double?,
         endSec: Double?,
+        expectedBytes: Long? = null,
         onProgress: (Float) -> Unit,
         onLine: (String) -> Unit,
     ): DownloadOutcome = withContext(Dispatchers.IO) {
@@ -354,8 +366,12 @@ object Engine {
         }
 
         val p = paths(context)
+        downloadCancelled = false
         val destinationDir = if (mode == DownloadMode.AUDIO_ONLY) p.audio else p.sources
-        val safeName = Util.slug(requestedName.substringBeforeLast('.', requestedName)).take(80)
+        ensureFreeSpace(destinationDir, expectedBytes)
+        val safeName = Util.slug(requestedName.substringBeforeLast('.', requestedName))
+            .ifBlank { "footage" }
+            .take(80)
         val staging = File(destinationDir, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
         check(staging.mkdirs()) { "Could not create a temporary download folder" }
         try {
@@ -385,7 +401,8 @@ object Engine {
             request.addOption("--retries", "3")
             request.addOption("--fragment-retries", "3")
             request.addOption("--socket-timeout", "25")
-            request.addOption("--concurrent-fragments", "2")
+            // One fragment at a time keeps memory and CPU low on 4 GB phones.
+            request.addOption("--concurrent-fragments", "1")
             request.addOption("--print", "after_move:filepath")
             if (startSec != null && endSec != null) {
                 request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
@@ -393,9 +410,25 @@ object Engine {
 
             val scopeLabel = if (startSec == null) "full video" else "selected section"
             onLine("Downloading $scopeLabel as ${mode.label.lowercase(Locale.US)}…")
-            val response = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
-                onProgress((percent / 100f).coerceIn(0f, 1f))
-                if (!line.isNullOrBlank()) onLine(line)
+            val response = try {
+                YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
+                    onProgress((percent / 100f).coerceIn(0f, 1f))
+                    if (!line.isNullOrBlank()) onLine(line)
+                }
+            } catch (t: Throwable) {
+                val detail = t.message.orEmpty()
+                if (downloadCancelled || detail.contains("cancel", ignoreCase = true) ||
+                    t is InterruptedException
+                ) {
+                    throw IllegalStateException("Download cancelled")
+                }
+                throw IllegalStateException(friendlyError("", detail, -1), t)
+            }
+            if (downloadCancelled) throw IllegalStateException("Download cancelled")
+            if (response.exitCode != 0) {
+                throw IllegalStateException(
+                    friendlyError(response.out, response.err, response.exitCode),
+                )
             }
 
             val allowedExtensions = when (mode) {
@@ -445,13 +478,64 @@ object Engine {
     }
 
     fun cancelDownload() {
+        downloadCancelled = true
         runCatching { YoutubeDL.getInstance().destroyProcessById(DOWNLOAD_ID) }
     }
 
-    private fun newestVideo(dir: File): File? =
-        dir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase(Locale.US) in VIDEO_EXTS }
-            .maxByOrNull { it.lastModified() }
+    private fun ensureFreeSpace(dir: File, expectedBytes: Long?) {
+        val free = dir.usableSpace
+        if (free <= 0) return
+        val needed = if (expectedBytes != null && expectedBytes > 0) {
+            (expectedBytes * 1.4).toLong() + 64L * 1024 * 1024
+        } else {
+            150L * 1024 * 1024
+        }
+        if (free < needed) {
+            throw IllegalStateException(
+                "Not enough free storage: ${Util.bytes(free)} available, about " +
+                    "${Util.bytes(needed)} needed. Free some space and try again.",
+            )
+        }
+    }
+
+    /** Turns yt-dlp's noisy failure output into one clear, actionable sentence. */
+    private fun friendlyError(out: String, err: String, exitCode: Int): String {
+        val text = "$err\n$out"
+        val lower = text.lowercase(Locale.US)
+        val hint = when {
+            "no space left" in lower || "disk full" in lower ->
+                "Storage is full. Free some space and try again."
+            "sign in to confirm" in lower || "not a bot" in lower ->
+                "YouTube asked for a sign-in check. Use the yt-dlp action on Get, then retry."
+            "requested format is not available" in lower ->
+                "That quality is not offered for this video. Pick Best and try again."
+            "http error 403" in lower || "403: forbidden" in lower ->
+                "The source refused the download. Use the yt-dlp action on Get and retry."
+            "video unavailable" in lower || "private video" in lower ||
+                "removed by the uploader" in lower ->
+                "This video is not available. Check the link or its permissions."
+            "unsupported url" in lower ->
+                "That link is not supported. Paste a direct video or YouTube link."
+            "timed out" in lower || "connection" in lower ->
+                "The connection dropped. Check your internet and try again."
+            else -> null
+        }
+        val errorLine = text.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("ERROR", ignoreCase = true) }
+        val detail = errorLine
+            ?.substringAfter(':', errorLine)
+            ?.trim()
+            ?.take(240)
+            ?.takeIf { it.isNotBlank() }
+            ?: text.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotBlank() }
+                ?.take(240)
+                .orEmpty()
+                .ifBlank { "yt-dlp exited with code $exitCode" }
+        return if (hint != null) "$hint\n$detail" else "Download failed: $detail"
+    }
 
     suspend fun updateDownloader(context: Context): String = withContext(Dispatchers.IO) {
         val before = runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()

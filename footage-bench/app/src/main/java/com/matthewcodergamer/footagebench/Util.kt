@@ -55,6 +55,34 @@ object Util {
         return "${padded.substring(0, 2)}:${padded.substring(2, 4)}:${padded.substring(4, 6)}"
     }
 
+    /** Compact label: 0:07, 12:34 or 1:23:45 (hours only when needed). */
+    fun timeLabel(seconds: Double): String {
+        val total = seconds.toLong().coerceAtLeast(0)
+        return if (total < 3600) {
+            String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+        } else {
+            String.format(Locale.US, "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        }
+    }
+
+    /**
+     * Formats a stream of digits typed without colons, right-aligned like a
+     * stopwatch: 7 -> 0:07, 1234 -> 12:34, 12345 -> 1:23:45. Values that
+     * overflow seconds/minutes carry upward instead of showing 0:71.
+     */
+    fun typedClock(input: String): String {
+        val digits = input.filter { it.isDigit() }.take(6)
+        if (digits.isEmpty()) return ""
+        val total = when (digits.length) {
+            1, 2 -> digits.toLong()
+            3, 4 -> digits.dropLast(2).toLong() * 60 + digits.takeLast(2).toLong()
+            else -> digits.dropLast(4).toLong() * 3600 +
+                digits.dropLast(2).takeLast(2).toLong() * 60 +
+                digits.takeLast(2).toLong()
+        }
+        return timeLabel(total.toDouble())
+    }
+
     /** HH:MM:SS used by yt-dlp sections and filenames. */
     fun clock(seconds: Double): String {
         val total = seconds.toLong().coerceAtLeast(0)

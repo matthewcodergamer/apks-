@@ -54,7 +54,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -97,6 +96,7 @@ class MainActivity : ComponentActivity() {
     private var engineReady by mutableStateOf(false)
     private var engineStarting by mutableStateOf(false)
     private var engineStatus by mutableStateOf("Preparing engine…")
+    private var ytdlpVersion by mutableStateOf("")
     private var busy by mutableStateOf(false)
     private var progress by mutableStateOf(0f)
     private var logText by mutableStateOf("")
@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
         if (Engine.isReady()) {
             engineReady = true
             engineStatus = "Engine ready"
+            ytdlpVersion = Engine.downloaderVersion(this).orEmpty()
             return
         }
         if (engineStarting) return
@@ -179,6 +180,7 @@ class MainActivity : ComponentActivity() {
             try {
                 engineStatus = Engine.init(this@MainActivity)
                 engineReady = true
+                ytdlpVersion = Engine.downloaderVersion(this@MainActivity).orEmpty()
                 log("Engine ready")
                 refreshLibrary()
                 // Probe again in case a clip was selected while the engine was unpacking.
@@ -218,7 +220,7 @@ class MainActivity : ComponentActivity() {
             val info = Engine.probe(this@MainActivity, file)
             if (selectedClip == file) {
                 mediaInfo = info
-                endField = info?.let { Util.shortClock(it.durationSec) } ?: ""
+                endField = info?.let { Util.timeLabel(it.durationSec) } ?: ""
             }
         }
     }
@@ -303,11 +305,25 @@ class MainActivity : ComponentActivity() {
         val chosenName = outputName.trim().ifBlank { previewTitle }
             .ifBlank { "footage_${System.currentTimeMillis()}" }
         val safeName = Util.slug(chosenName.substringBeforeLast('.', chosenName))
+        val expected = previewForCurrentUrl()?.estimateBytes(
+            quality,
+            section?.first,
+            section?.second,
+            downloadMode,
+        )
         launchJob {
             log("Preparing ${downloadMode.label.lowercase(Locale.US)} download…")
             val outcome = Engine.download(
-                this@MainActivity, link, quality, downloadMode, safeName,
-                section?.first, section?.second, ::updateProgress, ::downloadLine,
+                context = this@MainActivity,
+                url = link,
+                quality = quality,
+                mode = downloadMode,
+                requestedName = safeName,
+                startSec = section?.first,
+                endSec = section?.second,
+                expectedBytes = expected,
+                onProgress = ::updateProgress,
+                onLine = ::downloadLine,
             )
             val file = outcome.file
                 ?: throw IllegalStateException("Download finished but no output file was found")
@@ -332,7 +348,9 @@ class MainActivity : ComponentActivity() {
     private fun startDownloaderUpdate() {
         launchJob {
             log("Checking for the latest yt-dlp nightly…")
-            Engine.updateDownloader(this@MainActivity)
+            val message = Engine.updateDownloader(this@MainActivity)
+            ytdlpVersion = Engine.downloaderVersion(this@MainActivity).orEmpty()
+            message
         }
     }
 
@@ -366,9 +384,10 @@ class MainActivity : ComponentActivity() {
                     preview = fetched
                     if (!outputNameManuallyEdited) outputName = Util.slug(fetched.title)
                     if (fetched.durationSec > 0.0 &&
-                        (sectionEnd.isBlank() || sectionEnd == "00:00:30")
+                        (sectionEnd.isBlank() || sectionEnd == "00:00:30" ||
+                            sectionEnd == "0:30")
                     ) {
-                        sectionEnd = Util.shortClock(fetched.durationSec.coerceAtMost(30.0))
+                        sectionEnd = Util.timeLabel(fetched.durationSec.coerceAtMost(30.0))
                     }
                 }
             } catch (t: Throwable) {
@@ -433,15 +452,15 @@ class MainActivity : ComponentActivity() {
 
     private fun sectionPreset(seconds: Double) {
         sectionMode = true
-        sectionStart = "00:00:00"
+        sectionStart = "0:00"
         val duration = previewForCurrentUrl()?.durationSec ?: seconds
-        sectionEnd = Util.shortClock(seconds.coerceAtMost(duration))
+        sectionEnd = Util.timeLabel(seconds.coerceAtMost(duration))
     }
 
     private fun useFullClip() {
         val info = mediaInfo ?: return
         startField = "0:00"
-        endField = Util.shortClock(info.durationSec)
+        endField = Util.timeLabel(info.durationSec)
     }
 
     private fun applyRange(seconds: Int) {
@@ -452,8 +471,8 @@ class MainActivity : ComponentActivity() {
             toast("The start is already at the end of the clip")
             return
         }
-        startField = Util.shortClock(start)
-        endField = Util.shortClock(end)
+        startField = Util.timeLabel(start)
+        endField = Util.timeLabel(end)
     }
 
     private fun startEdit() {
@@ -912,9 +931,9 @@ class MainActivity : ComponentActivity() {
                         onChange = { enabled ->
                             sectionMode = enabled
                             if (enabled) {
-                                sectionStart = "00:00:00"
+                                sectionStart = "0:00"
                                 val duration = activePreview?.durationSec ?: 30.0
-                                sectionEnd = Util.shortClock(duration.coerceAtMost(30.0))
+                                sectionEnd = Util.timeLabel(duration.coerceAtMost(30.0))
                             }
                         },
                     )
@@ -925,26 +944,20 @@ class MainActivity : ComponentActivity() {
                         exit = fadeOut() + shrinkVertically(),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val sourceDuration = activePreview?.durationSec?.takeIf { it > 0.0 } ?: 0.0
-                            val startSeconds = Util.parseTime(sectionStart)?.coerceIn(0.0, sourceDuration) ?: 0.0
-                            val endSeconds = Util.parseTime(sectionEnd)?.coerceIn(0.0, sourceDuration)
-                                ?: sourceDuration
-                            val sliderMax = sourceDuration.toFloat().coerceAtLeast(0.02f)
-                            val sliderStart = startSeconds.toFloat().coerceIn(0f, sliderMax - 0.01f)
-                            val sliderEnd = endSeconds.toFloat().coerceIn(sliderStart + 0.01f, sliderMax)
+                            val sourceDuration = activePreview?.durationSec?.takeIf { it > 0.5 } ?: 0.0
                             if (sourceDuration > 0.0) {
-                                Text(
-                                    "Drag either handle to set your section boundaries",
-                                    color = c.secondaryLabel,
-                                    fontSize = 12.sp,
-                                )
-                                RangeSlider(
-                                    value = sliderStart..sliderEnd,
-                                    onValueChange = { selected ->
-                                        sectionStart = Util.shortClock(selected.start.toDouble())
-                                        sectionEnd = Util.shortClock(selected.endInclusive.toDouble())
+                                val tlStart = (Util.parseTime(sectionStart) ?: 0.0)
+                                    .coerceIn(0.0, sourceDuration)
+                                val tlEnd = (Util.parseTime(sectionEnd) ?: minOf(30.0, sourceDuration))
+                                    .coerceIn(tlStart, sourceDuration)
+                                RangeTimeline(
+                                    durationSec = sourceDuration,
+                                    startSec = tlStart,
+                                    endSec = tlEnd,
+                                    onChange = { s, e ->
+                                        sectionStart = Util.timeLabel(s)
+                                        sectionEnd = Util.timeLabel(e)
                                     },
-                                    valueRange = 0f..sliderMax,
                                     enabled = !busy,
                                 )
                             } else {
@@ -955,21 +968,21 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                BenchField(
+                                BenchTimeField(
                                     value = sectionStart,
-                                    onValueChange = { sectionStart = Util.formatTimestampDigits(it) },
-                                    placeholder = "00:00:00",
+                                    onValueChange = { sectionStart = it },
+                                    placeholder = "0:00",
                                     label = "Start",
-                                    keyboardType = KeyboardType.Number,
                                     modifier = Modifier.weight(1f),
+                                    enabled = !busy,
                                 )
-                                BenchField(
+                                BenchTimeField(
                                     value = sectionEnd,
-                                    onValueChange = { sectionEnd = Util.formatTimestampDigits(it) },
-                                    placeholder = "00:00:30",
+                                    onValueChange = { sectionEnd = it },
+                                    placeholder = "0:30",
                                     label = "End",
-                                    keyboardType = KeyboardType.Number,
                                     modifier = Modifier.weight(1f),
+                                    enabled = !busy,
                                 )
                             }
                             Row(
@@ -981,7 +994,7 @@ class MainActivity : ComponentActivity() {
                                 BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
                             }
                             Text(
-                                "Enter digits only: 7 → 00:00:07 · 1234 → 00:12:34. Drag the timeline for quick selection.",
+                                "Drag the handles, or type digits only — 7 becomes 0:07 and 1234 becomes 12:34. The end is exclusive.",
                                 color = c.tertiaryLabel,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
@@ -1029,9 +1042,9 @@ class MainActivity : ComponentActivity() {
             }
 
             if (activePreview != null) {
-                val fullBytes = activePreview.estimateBytes(quality)
+                val fullBytes = activePreview.estimateBytes(quality, mode = downloadMode)
                 val sectionBytes = range?.let {
-                    activePreview.estimateBytes(quality, it.first, it.second)
+                    activePreview.estimateBytes(quality, it.first, it.second, downloadMode)
                 }
                 val estimate = buildString {
                     if (sectionBytes != null) {
@@ -1139,8 +1152,10 @@ class MainActivity : ComponentActivity() {
     ) {
         val c = BenchTheme.colors
         val shape = RoundedCornerShape(13.dp)
-        val fullBytes = preview.estimateBytes(quality)
-        val sectionBytes = range?.let { preview.estimateBytes(quality, it.first, it.second) }
+        val fullBytes = preview.estimateBytes(quality, mode = downloadMode)
+        val sectionBytes = range?.let {
+            preview.estimateBytes(quality, it.first, it.second, downloadMode)
+        }
         val meta = buildList {
             if (preview.channel.isNotBlank()) add(preview.channel)
             if (preview.maxHeight > 0) add(heightLabel(preview.maxHeight))
@@ -1204,7 +1219,11 @@ class MainActivity : ComponentActivity() {
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PreviewSizeStat(
-                    label = "Full video",
+                    label = when (downloadMode) {
+                        DownloadMode.AUDIO_ONLY -> "Full audio"
+                        DownloadMode.VIDEO_ONLY -> "Full video (silent)"
+                        DownloadMode.VIDEO_AUDIO -> "Full video"
+                    },
                     bytes = fullBytes,
                     highlight = false,
                     modifier = Modifier.weight(1f),
@@ -1228,7 +1247,11 @@ class MainActivity : ComponentActivity() {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "Estimated at ${quality.label}. Actual size can vary.",
+                if (downloadMode == DownloadMode.AUDIO_ONLY) {
+                    "Estimated MP3 size. Actual size can vary."
+                } else {
+                    "Estimated at ${quality.label}. Actual size can vary."
+                },
                 color = c.tertiaryLabel,
                 fontSize = 10.sp,
             )
@@ -1421,29 +1444,47 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun RangeCard(info: MediaInfo?) {
         val c = BenchTheme.colors
+        val duration = info?.durationSec ?: 0.0
         BenchCard {
             SectionLabel("Range")
             Spacer(Modifier.height(10.dp))
+            if (info != null && duration > 0.5) {
+                val tlStart = (Util.parseTime(startField) ?: 0.0).coerceIn(0.0, duration)
+                val tlEnd = (Util.parseTime(endField) ?: duration).coerceIn(tlStart, duration)
+                RangeTimeline(
+                    durationSec = duration,
+                    startSec = tlStart,
+                    endSec = tlEnd,
+                    onChange = { s, e ->
+                        startField = Util.timeLabel(s)
+                        endField = Util.timeLabel(e)
+                    },
+                    enabled = !busy,
+                )
+                Spacer(Modifier.height(12.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                BenchField(
+                BenchTimeField(
                     value = startField,
                     onValueChange = { startField = it },
                     placeholder = "0:00",
                     label = "Start",
                     modifier = Modifier.weight(1f),
+                    enabled = !busy,
                 )
-                BenchField(
+                BenchTimeField(
                     value = endField,
                     onValueChange = { endField = it },
-                    placeholder = info?.let { Util.shortClock(it.durationSec) } ?: "End",
+                    placeholder = info?.let { Util.timeLabel(it.durationSec) } ?: "End",
                     label = "End",
                     modifier = Modifier.weight(1f),
+                    enabled = !busy,
                 )
             }
             Spacer(Modifier.height(9.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (info == null) "Reading clip info…" else "Clip length ${Util.shortClock(info.durationSec)}",
+                    if (info == null) "Reading clip info…" else "Clip length ${Util.timeLabel(info.durationSec)}",
                     color = c.secondaryLabel,
                     fontSize = 11.sp,
                     modifier = Modifier.weight(1f),
@@ -1451,9 +1492,16 @@ class MainActivity : ComponentActivity() {
                 BenchChip(
                     "Use full clip",
                     onClick = ::useFullClip,
-                    enabled = info != null,
+                    enabled = info != null && !busy,
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Drag the handles or type digits only — 7 becomes 0:07 and 1234 becomes 12:34.",
+                color = c.tertiaryLabel,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+            )
         }
     }
 
@@ -2063,7 +2111,11 @@ class MainActivity : ComponentActivity() {
                     }
 
                     Text(
-                        "Engine: ${if (engineReady) "ready" else engineStatus}",
+                        "Engine: " + if (engineReady) {
+                            "ready" + if (ytdlpVersion.isNotBlank()) " · yt-dlp $ytdlpVersion" else ""
+                        } else {
+                            engineStatus
+                        },
                         color = c.tertiaryLabel,
                         fontSize = 10.sp,
                     )

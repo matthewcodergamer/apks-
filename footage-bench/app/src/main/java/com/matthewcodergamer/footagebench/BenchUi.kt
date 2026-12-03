@@ -251,6 +251,7 @@ internal enum class Glyph {
     Clock,
     Folder,
     Play,
+    Fullscreen,
     Share,
     Copy,
     Update,
@@ -350,6 +351,13 @@ internal fun BenchIcon(
             )
 
             Glyph.Play -> polygon(8f to 5f, 19f to 12f, 8f to 19f)
+
+            Glyph.Fullscreen -> {
+                poly(4f to 9f, 4f to 4f, 9f to 4f)
+                poly(15f to 4f, 20f to 4f, 20f to 9f)
+                poly(20f to 15f, 20f to 20f, 15f to 20f)
+                poly(9f to 20f, 4f to 20f, 4f to 15f)
+            }
 
             Glyph.Share -> {
                 line(12f, 3f, 12f, 15f)

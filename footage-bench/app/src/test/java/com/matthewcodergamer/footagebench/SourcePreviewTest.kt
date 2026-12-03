@@ -53,5 +53,25 @@ class SourcePreviewTest {
     @Test
     fun unknownSizesReturnNull() {
         assertNull(preview().estimateBytes(Quality.BEST))
+        assertNull(preview(audioBytes = 0L).estimateBytes(Quality.BEST, mode = DownloadMode.AUDIO_ONLY))
+    }
+
+    @Test
+    fun estimatesFollowDownloadMode() {
+        val source = preview(
+            video = listOf(SourceTrack(height = 1080, tbrKbps = 4_000.0, bytes = 100_000_000L)),
+        )
+        assertEquals(
+            100_000_000L,
+            source.estimateBytes(Quality.BEST, mode = DownloadMode.VIDEO_ONLY),
+        )
+        assertEquals(
+            5_000_000L,
+            source.estimateBytes(Quality.BEST, mode = DownloadMode.AUDIO_ONLY),
+        )
+        assertEquals(
+            2_500_000L,
+            source.estimateBytes(Quality.BEST, 0.0, 50.0, DownloadMode.AUDIO_ONLY),
+        )
     }
 }
