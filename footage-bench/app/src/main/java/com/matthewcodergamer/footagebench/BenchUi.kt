@@ -13,7 +13,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -521,24 +520,31 @@ internal fun QuickAction(
     label: String,
     glyph: Glyph,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
     val c = BenchTheme.colors
-    Row(
-        modifier = Modifier
-            .height(36.dp)
+    // A borderless icon-and-label column, like an iOS toolbar. The old filled
+    // pills made the whole screen read as a web page rather than an app.
+    Column(
+        modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(c.fill)
             .iosClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        BenchIcon(glyph, tint = if (enabled) c.accent else c.tertiaryLabel, size = 15.dp)
+        BenchIcon(
+            glyph,
+            tint = if (enabled) c.accent else c.tertiaryLabel,
+            size = 21.dp,
+            stroke = 1.8.dp,
+        )
         Text(
             label,
             color = if (enabled) c.label else c.tertiaryLabel,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -546,12 +552,10 @@ internal fun QuickAction(
 }
 
 @Composable
-internal fun QuickBar(content: @Composable () -> Unit) {
+internal fun QuickBar(content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         content()
     }
@@ -567,17 +571,16 @@ internal fun BenchChip(
     val c = BenchTheme.colors
     Box(
         modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(c.fill)
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
             .iosClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = if (enabled) c.accent else c.tertiaryLabel,
-            fontSize = 12.5.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -645,6 +648,28 @@ internal fun IconTile(
         contentAlignment = Alignment.Center,
     ) {
         BenchIcon(glyph, tint = tint, size = size * 0.55f)
+    }
+}
+
+/** The real YouTube mark: red rounded rectangle with a white play triangle. */
+@Composable
+internal fun YouTubeMark(markSize: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(markSize)
+            .clip(RoundedCornerShape(markSize * 0.28f))
+            .background(Color(0xFFFF0000)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(markSize * 0.46f)) {
+            val path = Path().apply {
+                moveTo(size.width * 0.10f, size.height * 0.06f)
+                lineTo(size.width * 0.94f, size.height * 0.5f)
+                lineTo(size.width * 0.10f, size.height * 0.94f)
+                close()
+            }
+            drawPath(path, Color.White)
+        }
     }
 }
 

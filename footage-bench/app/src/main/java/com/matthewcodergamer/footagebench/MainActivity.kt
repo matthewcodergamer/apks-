@@ -27,7 +27,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -126,7 +125,7 @@ class MainActivity : ComponentActivity() {
     private var mediaInfo by mutableStateOf<MediaInfo?>(null)
 
     private var url by mutableStateOf("")
-    private var quality by mutableStateOf(Quality.BEST)
+    private var quality by mutableStateOf(Quality.SMOOTH)
     private var downloadMode by mutableStateOf(DownloadMode.VIDEO_AUDIO)
     private var outputName by mutableStateOf("")
     private var outputNameManuallyEdited by mutableStateOf(false)
@@ -785,10 +784,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun qualityHint(option: Quality): String = when (option) {
-        Quality.BEST -> "The highest resolution the source offers. Never upscaled."
-        Quality.UHD -> "Caps the download at 4K."
-        Quality.FHD -> "Caps the download at 1080p."
-        Quality.HD -> "Caps the download at 720p. Smallest files."
+        Quality.SMOOTH -> "1080p60 H.264. Hardware-decoded, so playback stays smooth."
+        Quality.UHD -> "Up to 4K VP9. Bigger files; may stutter on phones without a 4K decoder."
+        Quality.HD -> "720p H.264. Smallest files and the easiest playback."
     }
 
     private fun heightLabel(height: Int): String = when {
@@ -907,20 +905,32 @@ class MainActivity : ComponentActivity() {
 
             item {
                 QuickBar {
-                    QuickAction("Paste", Glyph.Paste, onClick = ::pasteLink)
+                    QuickAction(
+                        "Paste",
+                        Glyph.Paste,
+                        onClick = ::pasteLink,
+                        modifier = Modifier.weight(1f),
+                    )
                     QuickAction(
                         "Import",
                         Glyph.Folder,
                         onClick = { importPicker.launch(arrayOf("video/*")) },
+                        modifier = Modifier.weight(1f),
                         enabled = !busy,
                     )
                     QuickAction(
-                        "yt-dlp",
+                        "Update",
                         Glyph.Update,
                         onClick = ::startDownloaderUpdate,
+                        modifier = Modifier.weight(1f),
                         enabled = engineReady && !busy,
                     )
-                    QuickAction("Guide", Glyph.Info, onClick = onShowGuide)
+                    QuickAction(
+                        "Guide",
+                        Glyph.Info,
+                        onClick = onShowGuide,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
 
@@ -1177,13 +1187,10 @@ class MainActivity : ComponentActivity() {
                                     enabled = !busy,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                BenchChip("First 15s", onClick = { sectionPreset(15.0) })
-                                BenchChip("First 30s", onClick = { sectionPreset(30.0) })
-                                BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                BenchChip("15s", onClick = { sectionPreset(15.0) })
+                                BenchChip("30s", onClick = { sectionPreset(30.0) })
+                                BenchChip("1 min", onClick = { sectionPreset(60.0) })
                             }
                             Text(
                                 "Drag the handles, type digits only, or open the player and mark Start and End while it plays.",
@@ -1289,11 +1296,6 @@ class MainActivity : ComponentActivity() {
         onClick: () -> Unit,
     ) {
         val c = BenchTheme.colors
-        val tint = when {
-            highlight -> c.warning
-            signedIn -> c.success
-            else -> c.accent
-        }
         BenchCard(contentPadding = PaddingValues(0.dp)) {
             Row(
                 modifier = Modifier
@@ -1302,28 +1304,24 @@ class MainActivity : ComponentActivity() {
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconTile(
-                    if (signedIn && !highlight) Glyph.Check else Glyph.Person,
-                    tint = tint,
-                    size = 30.dp,
-                )
-                Spacer(Modifier.width(10.dp))
+                YouTubeMark(30.dp)
+                Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "YouTube account",
+                        "YouTube",
                         color = c.label,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         when {
-                            highlight -> "YouTube needs a sign-in — tap to fix"
+                            highlight -> "Sign in to clear the bot check"
                             signedIn -> "Signed in · full-quality downloads"
-                            else -> "Sign in for full-quality downloads"
+                            else -> "Optional sign-in for full-quality downloads"
                         },
                         color = if (highlight) c.warning else c.secondaryLabel,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                     )
                 }
                 Text(
@@ -1333,11 +1331,9 @@ class MainActivity : ComponentActivity() {
                         else -> "Sign in"
                     },
                     color = c.accent,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.width(5.dp))
-                BenchIcon(Glyph.ChevronRight, tint = c.tertiaryLabel, size = 12.dp, stroke = 2.dp)
             }
         }
     }
@@ -1565,7 +1561,13 @@ class MainActivity : ComponentActivity() {
             )
             if (meta.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
-                Text(meta, color = c.secondaryLabel, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (preview.isYouTube) {
+                        YouTubeMark(13.dp)
+                        Spacer(Modifier.width(5.dp))
+                    }
+                    Text(meta, color = c.secondaryLabel, fontSize = 11.sp)
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1705,30 +1707,35 @@ class MainActivity : ComponentActivity() {
                         "Full",
                         Glyph.Play,
                         onClick = ::useFullClip,
+                        modifier = Modifier.weight(1f),
                         enabled = info != null,
                     )
                     QuickAction(
                         "15s",
                         Glyph.Clock,
                         onClick = { applyRange(15) },
+                        modifier = Modifier.weight(1f),
                         enabled = info != null,
                     )
                     QuickAction(
                         "30s",
                         Glyph.Clock,
                         onClick = { applyRange(30) },
+                        modifier = Modifier.weight(1f),
                         enabled = info != null,
                     )
                     QuickAction(
                         "9:16",
                         Glyph.Crop,
                         onClick = { cropPreset = CropPreset.PORTRAIT },
+                        modifier = Modifier.weight(1f),
                         enabled = clip != null,
                     )
                     QuickAction(
                         "Audio",
                         Glyph.Audio,
                         onClick = { audioMode = AudioMode.AAC },
+                        modifier = Modifier.weight(1f),
                         enabled = clip != null,
                     )
                 }
@@ -2130,21 +2137,33 @@ class MainActivity : ComponentActivity() {
 
             item {
                 QuickBar {
-                    QuickAction("Refresh", Glyph.Update, onClick = ::refreshLibrary)
+                    QuickAction(
+                        "Refresh",
+                        Glyph.Update,
+                        onClick = ::refreshLibrary,
+                        modifier = Modifier.weight(1f),
+                    )
                     QuickAction(
                         "Copy path",
                         Glyph.Copy,
                         onClick = ::copyPath,
+                        modifier = Modifier.weight(1f),
                         enabled = rootPath.isNotBlank(),
                     )
                     QuickAction(
                         "Claude brief",
                         Glyph.Doc,
                         onClick = ::exportBrief,
+                        modifier = Modifier.weight(1f),
                         enabled = !busy,
                     )
                     if (!allFiles) {
-                        QuickAction("Access", Glyph.Folder, onClick = ::openAllFilesSettings)
+                        QuickAction(
+                            "Access",
+                            Glyph.Folder,
+                            onClick = ::openAllFilesSettings,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }

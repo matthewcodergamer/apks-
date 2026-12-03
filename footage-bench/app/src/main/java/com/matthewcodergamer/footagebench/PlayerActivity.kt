@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import android.webkit.CookieManager
@@ -219,7 +220,9 @@ private fun PlayerScreen(
     val headers = remember { mapOf("Referer" to PlayerActivity.APP_REFERER) }
     val embedUrl = remember(videoId) {
         "https://www.youtube.com/embed/$videoId" +
-            "?autoplay=0&playsinline=1&controls=1&rel=0&modestbranding=1&fs=0"
+            // hd720 keeps the preview inside hardware-decoded territory. The
+            // full-quality stream is still what the downloader fetches.
+            "?autoplay=0&playsinline=1&controls=1&rel=0&modestbranding=1&fs=0&vq=hd720"
     }
 
     fun retry() {
@@ -240,6 +243,7 @@ private fun PlayerScreen(
     // the official controls and avoids a custom iframe bridge.
     LaunchedEffect(pageLoaded) {
         if (!pageLoaded) return@LaunchedEffect
+        var tick = 0
         while (isActive) {
             webView?.evaluateJavascript(TIME_SCRIPT) { raw ->
                 val seconds = raw?.trim()?.trim('"')?.toDoubleOrNull()
@@ -248,6 +252,11 @@ private fun PlayerScreen(
                     timeKnown = true
                 }
             }
+            // YouTube adapts up to 4K AV1, which this class of phone decodes in
+            // software: the picture freezes or goes black while audio continues.
+            // Keep the preview at 720p60 so marking a section stays smooth.
+            if (tick % 4 == 0) webView?.evaluateJavascript(QUALITY_SCRIPT, null)
+            tick += 1
             delay(500)
         }
     }
@@ -283,6 +292,10 @@ private fun PlayerScreen(
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        // Video needs a hardware layer. Software layers and the
+                        // generic AndroidView path are the usual causes of a
+                        // black picture with audio still playing.
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         setBackgroundColor(android.graphics.Color.BLACK)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -290,6 +303,18 @@ private fun PlayerScreen(
                         settings.loadsImagesAutomatically = true
                         settings.javaScriptCanOpenWindowsAutomatically = false
                         settings.setSupportMultipleWindows(false)
+                        // Fit the player page to the view instead of a zoomed
+                        // desktop viewport, which can leave the video off-screen.
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.setSupportZoom(false)
+                        settings.builtInZoomControls = false
+                        settings.displayZoomControls = false
+                        // YouTube serves a restricted player to the "; wv" WebView
+                        // user agent. Present as normal Chrome so the video track is
+                        // the same one a browser receives.
+                        settings.userAgentString = settings.userAgentString
+                            ?.replace("; wv", "")
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -574,13 +599,9 @@ private fun MarkPill(
 ) {
     Row(
         modifier = Modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
-            .background(
-                if (active) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.12f),
-            )
+            .height(44.dp)
             .iosClickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (active) {
@@ -614,3 +635,8 @@ private fun PlayerCircleButton(glyph: Glyph, onClick: () -> Unit) {
 private const val TIME_SCRIPT =
     "(function(){try{var p=document.getElementById('movie_player');" +
         "return p&&p.getCurrentTime?p.getCurrentTime():-1}catch(e){return -1}})()"
+
+private const val QUALITY_SCRIPT =
+    "(function(){try{var p=document.getElementById('movie_player');" +
+        "if(p&&p.setPlaybackQualityRange)p.setPlaybackQualityRange('hd720','hd720');" +
+        "return true}catch(e){return false}})()"

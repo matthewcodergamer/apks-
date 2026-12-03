@@ -35,10 +35,10 @@ class SourcePreviewTest {
             ),
         )
 
-        assertEquals(105_000_000L, source.estimateBytes(Quality.BEST))
-        assertEquals(105_000_000L, source.estimateBytes(Quality.FHD))
+        assertEquals(105_000_000L, source.estimateBytes(Quality.SMOOTH))
+        assertEquals(105_000_000L, source.estimateBytes(Quality.UHD))
         assertEquals(55_000_000L, source.estimateBytes(Quality.HD))
-        assertEquals(52_500_000L, source.estimateBytes(Quality.FHD, 0.0, 50.0))
+        assertEquals(52_500_000L, source.estimateBytes(Quality.SMOOTH, 0.0, 50.0))
     }
 
     @Test
@@ -47,13 +47,13 @@ class SourcePreviewTest {
             combined = listOf(SourceTrack(height = 720, tbrKbps = 2_500.0, bytes = 80_000_000L)),
         )
         assertEquals(80_000_000L, source.estimateBytes(Quality.HD))
-        assertEquals(80_000_000L, source.estimateBytes(Quality.FHD))
+        assertEquals(80_000_000L, source.estimateBytes(Quality.UHD))
     }
 
     @Test
     fun unknownSizesReturnNull() {
-        assertNull(preview().estimateBytes(Quality.BEST))
-        assertNull(preview(audioBytes = 0L).estimateBytes(Quality.BEST, mode = DownloadMode.AUDIO_ONLY))
+        assertNull(preview().estimateBytes(Quality.SMOOTH))
+        assertNull(preview(audioBytes = 0L).estimateBytes(Quality.SMOOTH, mode = DownloadMode.AUDIO_ONLY))
     }
 
     @Test
@@ -63,15 +63,15 @@ class SourcePreviewTest {
         )
         assertEquals(
             100_000_000L,
-            source.estimateBytes(Quality.BEST, mode = DownloadMode.VIDEO_ONLY),
+            source.estimateBytes(Quality.SMOOTH, mode = DownloadMode.VIDEO_ONLY),
         )
         assertEquals(
             5_000_000L,
-            source.estimateBytes(Quality.BEST, mode = DownloadMode.AUDIO_ONLY),
+            source.estimateBytes(Quality.SMOOTH, mode = DownloadMode.AUDIO_ONLY),
         )
         assertEquals(
             2_500_000L,
-            source.estimateBytes(Quality.BEST, 0.0, 50.0, DownloadMode.AUDIO_ONLY),
+            source.estimateBytes(Quality.SMOOTH, 0.0, 50.0, DownloadMode.AUDIO_ONLY),
         )
     }
 }

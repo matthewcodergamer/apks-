@@ -15,11 +15,39 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 
-enum class Quality(val label: String, val selector: String, val capHeight: Int?) {
-    BEST("Best", "bv*+ba/b", null),
-    UHD("2160p", "bv*[height<=2160]+ba/b[height<=2160]", 2160),
-    FHD("1080p", "bv*[height<=1080]+ba/b[height<=1080]", 1080),
-    HD("720p", "bv*[height<=720]+ba/b[height<=720]", 720),
+enum class Quality(
+    val label: String,
+    val selector: String,
+    val videoSelector: String,
+    val capHeight: Int?,
+) {
+    // H.264 + AAC is the only pair every Android phone decodes in hardware.
+    // YouTube's AV1 4K stream looks good but stutters badly on a Galaxy A05,
+    // so the default keeps 1080p60 H.264 instead of the technically "best" AV1.
+    SMOOTH(
+        "Smooth 60",
+        "bv*[height<=1080][vcodec^=avc1]+ba[acodec^=mp4a]/" +
+            "bv*[height<=1080][vcodec^=vp9]+ba[acodec^=mp4a]/" +
+            "bv*[height<=1080]+ba/b[height<=1080]",
+        "bv*[height<=1080][vcodec^=avc1]/" +
+            "bv*[height<=1080][vcodec^=vp9]/" +
+            "bv*[height<=1080]/b[height<=1080]",
+        1080,
+    ),
+    UHD(
+        "4K",
+        "bv*[height<=2160][vcodec^=vp9]+ba[acodec^=mp4a]/" +
+            "bv*[height<=2160]+ba/b[height<=2160]",
+        "bv*[height<=2160][vcodec^=vp9]/bv*[height<=2160]/b[height<=2160]",
+        2160,
+    ),
+    HD(
+        "720p",
+        "bv*[height<=720][vcodec^=avc1]+ba[acodec^=mp4a]/" +
+            "bv*[height<=720]+ba/b[height<=720]",
+        "bv*[height<=720][vcodec^=avc1]/bv*[height<=720]/b[height<=720]",
+        720,
+    ),
 }
 
 enum class DownloadMode(val label: String, val description: String) {
@@ -504,11 +532,10 @@ object Engine {
             val request = YoutubeDLRequest(url.trim()).apply {
                 val selector = when (mode) {
                     DownloadMode.VIDEO_AUDIO -> quality.selector
-                    DownloadMode.VIDEO_ONLY -> when (quality) {
-                        Quality.BEST -> "bv"
-                        else -> "bv[height<=${quality.capHeight}]"
-                    }
-                    DownloadMode.AUDIO_ONLY -> "ba"
+                    DownloadMode.VIDEO_ONLY -> quality.videoSelector
+                    // AAC first: it is hardware-decoded everywhere, while Opus
+                    // has to be re-encoded before most editors accept it.
+                    DownloadMode.AUDIO_ONLY -> "ba[acodec^=mp4a]/ba"
                 }
                 addOption("-f", selector)
                 if (mode == DownloadMode.VIDEO_AUDIO) {
