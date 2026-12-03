@@ -2,6 +2,7 @@ package com.matthewcodergamer.footagebench
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UtilTest {
@@ -44,6 +45,19 @@ class UtilTest {
         assertNull(Util.sectionFromMarks(10.0, 5.0, 100.0))
         assertNull(Util.sectionFromMarks(null, null, 100.0))
         assertNull(Util.sectionFromMarks(100.0, null, 100.0))
+    }
+
+    @Test
+    fun writesNetscapeCookieLines() {
+        val header = "SID=abc123; HSID=def=456; empty=; bad"
+        val out = Util.netscapeCookies(header, ".youtube.com", 1_700_000_000L)
+        val lines = out.lines()
+        assertEquals(3, lines.size)
+        assertEquals(".youtube.com\tTRUE\t/\tTRUE\t1700000000\tSID\tabc123", lines[0])
+        assertEquals(".youtube.com\tTRUE\t/\tTRUE\t1700000000\tHSID\tdef=456", lines[1])
+        assertEquals(".youtube.com\tTRUE\t/\tTRUE\t1700000000\tempty\t", lines[2])
+        assertTrue(Util.netscapeCookies("", ".youtube.com", 1L).isEmpty())
+        assertTrue(Util.netscapeCookies("bad; =x", ".youtube.com", 1L).isEmpty())
     }
 
     @Test

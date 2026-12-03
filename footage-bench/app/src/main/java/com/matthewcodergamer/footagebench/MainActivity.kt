@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -92,7 +93,15 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, throwable ->
+                busy = false
+                progress = 0f
+                lastDone = "FAILED: ${throwable.message ?: "Something went wrong"}"
+                DownloadService.stop(this)
+            },
+    )
 
     private var engineReady by mutableStateOf(false)
     private var engineStarting by mutableStateOf(false)
@@ -102,6 +111,11 @@ class MainActivity : ComponentActivity() {
     private var progress by mutableStateOf(0f)
     private var logText by mutableStateOf("")
     private var lastDone by mutableStateOf("")
+    private var cookiesPresent by mutableStateOf(false)
+    private var authRequired by mutableStateOf(false)
+    private var showAccountSheet by mutableStateOf(false)
+    private var lastCrash by mutableStateOf<String?>(null)
+    private var lastServiceUpdate = 0L
 
     private var allFiles by mutableStateOf(false)
     private var rootPath by mutableStateOf("")
@@ -144,6 +158,27 @@ class MainActivity : ComponentActivity() {
             uri?.let { importSource(it) }
         }
 
+    private val cookiePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            uri?.let { importCookies(it) }
+        }
+
+    private val youtubeLoginLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
+            if (result.data?.getBooleanExtra(YouTubeLoginActivity.EXTRA_IMPORT_COOKIES, false) == true) {
+                cookiePicker.launch(arrayOf("*/*"))
+                return@registerForActivityResult
+            }
+            cookiesPresent = Engine.hasCookies(this)
+            authRequired = false
+            previewError = ""
+            val count = Engine.cookieCount(this)
+            toast("YouTube session saved — full quality unlocked")
+            log("YouTube session saved ($count cookies)")
+            if (url.isNotBlank()) loadPreview()
+        }
+
     private val playerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != android.app.Activity.RESULT_OK) return@registerForActivityResult
@@ -173,6 +208,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         appScope.cancel()
+        DownloadService.stop(this)
         super.onDestroy()
     }
 
@@ -208,6 +244,8 @@ class MainActivity : ComponentActivity() {
     private fun refreshStorage() {
         allFiles = Engine.allFiles(this)
         rootPath = Engine.root(this).absolutePath
+        cookiesPresent = Engine.hasCookies(this)
+        lastCrash = FootageBenchApp.lastCrash(this)
     }
 
     private fun refreshLibrary() {
@@ -263,18 +301,27 @@ class MainActivity : ComponentActivity() {
         progress = 0f
         logText = ""
         lastDone = ""
+        lastServiceUpdate = 0L
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        DownloadService.start(this, "Working…")
         appScope.launch {
-            val message = try {
-                block()
-            } catch (t: Throwable) {
-                "FAILED: ${t.message ?: t.javaClass.simpleName}"
+            try {
+                lastDone = try {
+                    block()
+                } catch (t: YouTubeAuthRequiredException) {
+                    authRequired = true
+                    "FAILED: ${t.message ?: "Sign in to YouTube to continue"}"
+                } catch (t: Throwable) {
+                    "FAILED: ${t.message ?: t.javaClass.simpleName}"
+                }
+                if (!lastDone.startsWith("FAILED")) authRequired = false
+            } finally {
+                busy = false
+                progress = 0f
+                DownloadService.stop(this@MainActivity)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                refreshLibrary()
             }
-            busy = false
-            progress = 0f
-            lastDone = message
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            refreshLibrary()
         }
     }
 
@@ -366,6 +413,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun startYouTubeSignIn() {
+        youtubeLoginLauncher.launch(Intent(this, YouTubeLoginActivity::class.java))
+    }
+
+    private fun importCookies(uri: Uri) {
+        appScope.launch {
+            try {
+                val message = Engine.importCookies(this@MainActivity, uri)
+                cookiesPresent = Engine.hasCookies(this@MainActivity)
+                authRequired = false
+                previewError = ""
+                log(message)
+                toast(message)
+                if (url.isNotBlank()) loadPreview()
+            } catch (t: Throwable) {
+                lastDone = "FAILED: ${t.message ?: "Could not import cookies"}"
+            }
+        }
+    }
+
+    private fun removeCookies() {
+        Engine.clearCookies(this)
+        cookiesPresent = false
+        authRequired = false
+        previewError = ""
+        toast("YouTube cookies removed")
+        log("YouTube cookies removed")
+    }
+
     private fun loadPreview(linkArg: String? = null) {
         val link = (linkArg ?: url).trim()
         if (link.isEmpty()) {
@@ -388,11 +464,13 @@ class MainActivity : ComponentActivity() {
 
         previewLoading = true
         previewError = ""
+        authRequired = false
         previewRequestUrl = link
         appScope.launch {
             try {
-                val fetched = Engine.probeSource(link)
+                val fetched = Engine.probeSource(this@MainActivity, link)
                 if (url.trim() == link) {
+                    authRequired = false
                     preview = fetched
                     if (!outputNameManuallyEdited) outputName = Util.slug(fetched.title)
                     if (fetched.durationSec > 0.0 &&
@@ -402,8 +480,14 @@ class MainActivity : ComponentActivity() {
                         sectionEnd = Util.timeLabel(fetched.durationSec.coerceAtMost(30.0))
                     }
                 }
+            } catch (t: YouTubeAuthRequiredException) {
+                if (url.trim() == link) {
+                    authRequired = true
+                    previewError = t.message ?: "Sign in to YouTube to continue"
+                }
             } catch (t: Throwable) {
                 if (url.trim() == link) {
+                    authRequired = false
                     previewError = t.message
                         ?.lineSequence()
                         ?.firstOrNull { it.isNotBlank() }
@@ -632,6 +716,12 @@ class MainActivity : ComponentActivity() {
         toast("File path copied")
     }
 
+    private fun copyText(label: String, text: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        toast("Copied")
+    }
+
     private fun openAllFilesSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         try {
@@ -714,8 +804,10 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(lastDone) {
             val message = lastDone
-            if (message.isNotBlank()) {
-                delay(if (message.startsWith("FAILED")) 12000 else 8000)
+            // Success can fade away; a failure stays until the user dismisses it
+            // or fixes it, so a bot-check sign-in prompt is never missed.
+            if (message.isNotBlank() && !message.startsWith("FAILED")) {
+                delay(8000)
                 if (lastDone == message) lastDone = ""
             }
         }
@@ -758,11 +850,20 @@ class MainActivity : ComponentActivity() {
                     .statusBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                ResultBanner(lastDone, onDismiss = { lastDone = "" })
+                ResultBanner(
+                    lastDone,
+                    onDismiss = { lastDone = "" },
+                    actionLabel = if (authRequired) "Sign in" else null,
+                    onAction = { showAccountSheet = true },
+                )
             }
 
             if (showGuide) {
                 GuideSheet(onDismiss = { showGuide = false })
+            }
+
+            if (showAccountSheet) {
+                YouTubeAccountSheet(onDismiss = { showAccountSheet = false })
             }
         }
     }
@@ -782,14 +883,14 @@ class MainActivity : ComponentActivity() {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .imePadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 ScreenHeader(
                     kicker = "Step 1 of 3",
                     title = "Get footage",
-                    subtitle = "Preview a link, then download the best native quality. Nothing is ever upscaled.",
+                    subtitle = "Preview a link, mark the moment, and save it in the best native quality.",
                 )
             }
 
@@ -809,6 +910,16 @@ class MainActivity : ComponentActivity() {
                         enabled = engineReady && !busy,
                     )
                     QuickAction("Guide", Glyph.Info, onClick = onShowGuide)
+                }
+            }
+
+            if (!cookiesPresent || authRequired) {
+                item {
+                    YouTubeAccountCard(
+                        highlight = authRequired,
+                        signedIn = cookiesPresent,
+                        onClick = { showAccountSheet = true },
+                    )
                 }
             }
 
@@ -891,31 +1002,50 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (!checking && previewError.isNotBlank()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (authRequired) c.warningSoft else c.dangerSoft)
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top,
                         ) {
-                            Text(
-                                "Preview unavailable",
-                                color = c.danger,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                            IconTile(
+                                if (authRequired) Glyph.Person else Glyph.Warning,
+                                tint = if (authRequired) c.warning else c.danger,
+                                size = 26.dp,
                             )
-                            Text(
-                                previewError,
-                                color = c.secondaryLabel,
-                                fontSize = 11.sp,
-                                lineHeight = 15.sp,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                "You can still download — the size estimate just won't show.",
-                                color = c.tertiaryLabel,
-                                fontSize = 11.sp,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            BenchChip("Try preview again", onClick = { loadPreview() }, enabled = !busy)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(
+                                    if (authRequired) "YouTube needs a sign-in" else "Preview unavailable",
+                                    color = c.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    previewError,
+                                    color = c.secondaryLabel,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    if (authRequired) {
+                                        BenchChip(
+                                            "Sign in",
+                                            onClick = { showAccountSheet = true },
+                                        )
+                                    }
+                                    BenchChip(
+                                        if (authRequired) "Try again" else "Try preview again",
+                                        onClick = { loadPreview() },
+                                        enabled = !busy,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -981,6 +1111,19 @@ class MainActivity : ComponentActivity() {
                         exit = fadeOut() + shrinkVertically(),
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val selectedSeconds = (
+                                (Util.parseTime(sectionEnd) ?: 0.0) -
+                                    (Util.parseTime(sectionStart) ?: 0.0)
+                                ).coerceAtLeast(0.0)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SectionLabel("Section", Modifier.weight(1f))
+                                Text(
+                                    "${Util.timeLabel(selectedSeconds)} selected",
+                                    color = c.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                             val sourceDuration = activePreview?.durationSec?.takeIf { it > 0.5 } ?: 0.0
                             if (sourceDuration > 0.0) {
                                 val tlStart = (Util.parseTime(sectionStart) ?: 0.0)
@@ -1031,7 +1174,7 @@ class MainActivity : ComponentActivity() {
                                 BenchChip("First 1 min", onClick = { sectionPreset(60.0) })
                             }
                             Text(
-                                "Drag the handles, type digits only (7 becomes 0:07), or play the video and mark Start and End there.",
+                                "Drag the handles, type digits only, or open the player and mark Start and End while it plays.",
                                 color = c.tertiaryLabel,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
@@ -1122,6 +1265,166 @@ class MainActivity : ComponentActivity() {
             item {
                 BenchNote(
                     "Use only footage you own or have permission to use. Footage Bench does not bypass DRM or remove watermarks.",
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun YouTubeAccountCard(
+        highlight: Boolean,
+        signedIn: Boolean,
+        onClick: () -> Unit,
+    ) {
+        val c = BenchTheme.colors
+        val tint = when {
+            highlight -> c.warning
+            signedIn -> c.success
+            else -> c.accent
+        }
+        BenchCard(contentPadding = PaddingValues(0.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .iosClickable(onClick = onClick)
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconTile(
+                    if (signedIn && !highlight) Glyph.Check else Glyph.Person,
+                    tint = tint,
+                    size = 30.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "YouTube account",
+                        color = c.label,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        when {
+                            highlight -> "YouTube needs a sign-in — tap to fix"
+                            signedIn -> "Signed in · full-quality downloads"
+                            else -> "Sign in for full-quality downloads"
+                        },
+                        color = if (highlight) c.warning else c.secondaryLabel,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+                Text(
+                    when {
+                        highlight -> "Fix"
+                        signedIn -> "Manage"
+                        else -> "Sign in"
+                    },
+                    color = c.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.width(5.dp))
+                BenchIcon(Glyph.ChevronRight, tint = c.tertiaryLabel, size = 12.dp, stroke = 2.dp)
+            }
+        }
+    }
+
+    @Composable
+    private fun YouTubeAccountSheet(onDismiss: () -> Unit) {
+        val c = BenchTheme.colors
+        BenchSheet(onDismiss = onDismiss) {
+            SheetHeader(
+                title = "YouTube account",
+                subtitle = "Full quality without repeated sign-ins",
+                onDone = onDismiss,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (cookiesPresent) c.successSoft else c.fill)
+                        .padding(13.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconTile(
+                        if (cookiesPresent) Glyph.Check else Glyph.Person,
+                        tint = if (cookiesPresent) c.success else c.accent,
+                        size = 30.dp,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (cookiesPresent) "Signed in on this phone" else "Not signed in",
+                            color = c.label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (cookiesPresent) {
+                                "${remember { Engine.cookieCount(this@MainActivity) }} YouTube cookies saved"
+                            } else {
+                                "YouTube bot checks block full-quality formats"
+                            },
+                            color = c.secondaryLabel,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+
+                Text(
+                    "Sign in with the Google account you use for YouTube. Footage Bench never sees or " +
+                        "stores your password — Google's page handles the sign-in, and only the YouTube " +
+                        "cookies are saved in this app's private storage.",
+                    color = c.secondaryLabel,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+
+                BenchButton(
+                    if (cookiesPresent) "Sign in again" else "Sign in to YouTube",
+                    onClick = {
+                        onDismiss()
+                        startYouTubeSignIn()
+                    },
+                    glyph = Glyph.Person,
+                )
+                BenchButton(
+                    "Import cookies.txt",
+                    onClick = {
+                        onDismiss()
+                        cookiePicker.launch(arrayOf("*/*"))
+                    },
+                    glyph = Glyph.Folder,
+                    kind = BenchButtonKind.Secondary,
+                )
+
+                if (cookiesPresent) {
+                    BenchButton(
+                        "Remove cookies",
+                        onClick = {
+                            removeCookies()
+                            onDismiss()
+                        },
+                        kind = BenchButtonKind.Danger,
+                    )
+                }
+
+                Text(
+                    "If Google blocks the built-in browser, export youtube.com cookies from a desktop " +
+                        "browser as a Netscape cookies.txt file and import it here. The file stays on " +
+                        "this phone and every download reuses it, so you sign in once.",
+                    color = c.tertiaryLabel,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
                 )
             }
         }
@@ -1373,8 +1676,8 @@ class MainActivity : ComponentActivity() {
                 .fillMaxSize()
                 .statusBarsPadding()
                 .imePadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 ScreenHeader(
@@ -1802,8 +2105,8 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 120.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 ScreenHeader(
@@ -1831,6 +2134,16 @@ class MainActivity : ComponentActivity() {
                     if (!allFiles) {
                         QuickAction("Access", Glyph.Folder, onClick = ::openAllFilesSettings)
                     }
+                }
+            }
+
+            if (!cookiesPresent || authRequired) {
+                item {
+                    YouTubeAccountCard(
+                        highlight = authRequired,
+                        signedIn = cookiesPresent,
+                        onClick = { showAccountSheet = true },
+                    )
                 }
             }
 
@@ -2121,6 +2434,40 @@ class MainActivity : ComponentActivity() {
                         lineHeight = 17.sp,
                     )
 
+                    SectionLabel("YouTube account")
+                    Text(
+                        "YouTube sometimes stops anonymous downloads with a bot check. Sign in once with " +
+                            "your Google account — the app keeps only the YouTube cookies, in private " +
+                            "storage, and reuses them for every download at full quality. Your password " +
+                            "is never seen or stored.",
+                        color = c.secondaryLabel,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BenchChip(
+                            if (cookiesPresent) "Manage account" else "Sign in to YouTube",
+                            onClick = {
+                                onDismiss()
+                                showAccountSheet = true
+                            },
+                        )
+                        BenchChip(
+                            "Import cookies",
+                            onClick = {
+                                onDismiss()
+                                cookiePicker.launch(arrayOf("*/*"))
+                            },
+                        )
+                    }
+                    if (cookiesPresent) {
+                        Text(
+                            "${Engine.cookieCount(this@MainActivity)} YouTube cookies saved on this phone.",
+                            color = c.tertiaryLabel,
+                            fontSize = 10.sp,
+                        )
+                    }
+
                     SectionLabel("Good quality")
                     Text(
                         "Best keeps the highest resolution the source offers. The 2160p, 1080p and 720p options only cap it; nothing is ever upscaled.",
@@ -2156,6 +2503,32 @@ class MainActivity : ComponentActivity() {
                         color = c.tertiaryLabel,
                         fontSize = 10.sp,
                     )
+
+                    lastCrash?.let { crash ->
+                        BenchDivider()
+                        SectionLabel("Last crash")
+                        Text(
+                            crash.lineSequence().take(6).joinToString("\n"),
+                            color = c.secondaryLabel,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 8,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BenchChip(
+                                "Copy details",
+                                onClick = { copyText("Footage Bench crash", crash) },
+                            )
+                            BenchChip(
+                                "Clear",
+                                onClick = {
+                                    FootageBenchApp.clearCrash(application)
+                                    lastCrash = null
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -155,6 +155,40 @@ object Util {
         )
     }
 
+    /**
+     * Converts a WebView Cookie header ("SID=...; HSID=...") into Netscape
+     * cookie lines that yt-dlp can read. Malformed entries are skipped.
+     */
+    fun netscapeCookies(
+        cookieHeader: String,
+        domain: String,
+        expiryEpochSec: Long,
+    ): String {
+        val cleanDomain = domain.trim().ifBlank { ".youtube.com" }
+        val includeSubdomains = if (cleanDomain.startsWith(".")) "TRUE" else "FALSE"
+        return cookieHeader.split(';').mapNotNull { part ->
+            val trimmed = part.trim()
+            if (trimmed.isEmpty()) return@mapNotNull null
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) return@mapNotNull null
+            val name = trimmed.substring(0, eq).trim()
+            val value = trimmed.substring(eq + 1).trim()
+            if (name.isEmpty()) return@mapNotNull null
+            if ((name + value).any { it == '\t' || it == '\n' || it == '\r' }) {
+                return@mapNotNull null
+            }
+            listOf(
+                cleanDomain,
+                includeSubdomains,
+                "/",
+                "TRUE",
+                expiryEpochSec.toString(),
+                name,
+                value,
+            ).joinToString("\t")
+        }.joinToString("\n")
+    }
+
     fun parseFfmpegTime(line: String): Double? {
         val m = Regex("time=(-?\\d+):(\\d+):(\\d+(?:\\.\\d+)?)").find(line) ?: return null
         val h = m.groupValues[1].toDoubleOrNull() ?: return null

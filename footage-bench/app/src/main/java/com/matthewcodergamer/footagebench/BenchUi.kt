@@ -265,6 +265,7 @@ internal enum class Glyph {
     Audio,
     Warning,
     Pip,
+    Person,
 }
 
 @Composable
@@ -431,6 +432,11 @@ internal fun BenchIcon(
                 roundRect(3f, 5f, 18f, 14f, 2.5f)
                 roundRect(12f, 12f, 6.5f, 4.5f, 1f, filled = true)
             }
+
+            Glyph.Person -> {
+                circle(12f, 8f, 4f)
+                poly(4f to 20.5f, 4.5f to 17.5f, 8f to 15f, 16f to 15f, 19.5f to 17.5f, 20f to 20.5f)
+            }
         }
     }
 }
@@ -488,8 +494,8 @@ internal fun BenchButton(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(52.dp)
+            .clip(RoundedCornerShape(15.dp))
             .background(background)
             .iosClickable(enabled = enabled, onClick = onClick),
         horizontalArrangement = Arrangement.Center,
@@ -502,7 +508,7 @@ internal fun BenchButton(
         Text(
             text = text,
             color = foreground,
-            fontSize = 17.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -520,20 +526,19 @@ internal fun QuickAction(
     val c = BenchTheme.colors
     Row(
         modifier = Modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(21.dp))
-            .background(c.card)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(21.dp))
+            .height(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.fill)
             .iosClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        BenchIcon(glyph, tint = if (enabled) c.accent else c.tertiaryLabel, size = 17.dp)
+        BenchIcon(glyph, tint = if (enabled) c.accent else c.tertiaryLabel, size = 15.dp)
         Text(
             label,
             color = if (enabled) c.label else c.tertiaryLabel,
-            fontSize = 14.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -546,7 +551,7 @@ internal fun QuickBar(content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         content()
     }
@@ -562,17 +567,17 @@ internal fun BenchChip(
     val c = BenchTheme.colors
     Box(
         modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(19.dp))
+            .height(34.dp)
+            .clip(RoundedCornerShape(17.dp))
             .background(c.fill)
             .iosClickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             color = if (enabled) c.accent else c.tertiaryLabel,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
         )
@@ -593,9 +598,9 @@ internal fun BenchCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(c.card)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(16.dp))
+            .border(0.5.dp, c.hairline, RoundedCornerShape(18.dp))
             .padding(contentPadding),
         content = content,
     )
@@ -764,8 +769,8 @@ internal fun <T> BenchSegmented(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(36.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(c.segmentTrack)
             .padding(2.dp),
     ) {
@@ -775,7 +780,7 @@ internal fun <T> BenchSegmented(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(7.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(if (isSelected) c.segmentSelected else Color.Transparent)
                     .iosClickable(enabled = enabled) { onSelect(option) },
                 contentAlignment = Alignment.Center,
@@ -837,11 +842,11 @@ internal fun BenchField(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(if (enabled) c.fill else c.fill.copy(alpha = 0.55f))
                         .then(
-                            if (focused) Modifier.border(1.5.dp, c.accent, RoundedCornerShape(12.dp))
+                            if (focused) Modifier.border(1.5.dp, c.accent, RoundedCornerShape(13.dp))
                             else Modifier,
                         )
                         .padding(horizontal = 14.dp),
@@ -914,10 +919,10 @@ internal fun ScreenHeader(
         Text(
             title,
             color = c.label,
-            fontSize = 34.sp,
-            lineHeight = 40.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.8).sp,
+            fontSize = 31.sp,
+            lineHeight = 36.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = (-0.6).sp,
         )
         Spacer(Modifier.height(6.dp))
         Text(
@@ -996,27 +1001,32 @@ internal fun BenchSpinner(size: Dp = 18.dp, tint: Color = BenchTheme.colors.acce
 @Composable
 internal fun StorageAccessCard(onOpenSettings: () -> Unit) {
     val c = BenchTheme.colors
-    BenchCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconTile(Glyph.Warning, tint = c.warning)
-            Spacer(Modifier.width(12.dp))
+    BenchCard(contentPadding = PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .iosClickable(onClick = onOpenSettings)
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconTile(Glyph.Warning, tint = c.warning, size = 30.dp)
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Keep footage in Documents", color = c.label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Without full storage access, clips stay inside app storage and are harder to move to your PC.",
+                    "Documents access",
+                    color = c.label,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "Clips stay in app storage until you allow it.",
                     color = c.secondaryLabel,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
                 )
             }
+            BenchIcon(Glyph.ChevronRight, tint = c.tertiaryLabel, size = 13.dp, stroke = 2.dp)
         }
-        Spacer(Modifier.height(12.dp))
-        BenchButton(
-            "Open storage settings",
-            onClick = onOpenSettings,
-            glyph = Glyph.Folder,
-            kind = BenchButtonKind.Secondary,
-        )
     }
 }
 
@@ -1250,39 +1260,83 @@ internal fun JobDock(
 }
 
 @Composable
-internal fun ResultBanner(message: String, onDismiss: () -> Unit) {
+internal fun ResultBanner(
+    message: String,
+    onDismiss: () -> Unit,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     val c = BenchTheme.colors
     val failed = message.startsWith("FAILED")
-    val tint = if (failed) c.danger else c.success
+    val clean = message.removePrefix("FAILED:").trim()
+    val lines = clean.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    val title = lines.firstOrNull() ?: (if (failed) "Something went wrong" else "Done")
+    val detail = lines.drop(1).joinToString(" ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(12.dp, RoundedCornerShape(15.dp))
-            .clip(RoundedCornerShape(15.dp))
+            .shadow(10.dp, RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(c.card)
-            .border(0.5.dp, c.hairline, RoundedCornerShape(15.dp))
-            .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .border(0.5.dp, c.hairline, RoundedCornerShape(16.dp))
+            .padding(start = 11.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconTile(if (failed) Glyph.Warning else Glyph.Check, tint = tint, size = 32.dp)
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = if (failed) message.replaceFirst("FAILED", "Failed") else message,
-            color = c.label,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            maxLines = 5,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+        IconTile(
+            if (failed) Glyph.Warning else Glyph.Check,
+            tint = if (failed) c.danger else c.success,
+            size = 30.dp,
         )
+        Spacer(Modifier.width(10.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                title.replaceFirstChar { it.uppercase() },
+                color = c.label,
+                fontSize = 12.5.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail.isNotBlank()) {
+                Text(
+                    detail,
+                    color = c.secondaryLabel,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (actionLabel != null && onAction != null) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .iosClickable(onClick = onAction)
+                    .padding(horizontal = 9.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    actionLabel,
+                    color = c.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(32.dp)
                 .clip(CircleShape)
                 .iosClickable(onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
-            BenchIcon(Glyph.Close, tint = c.tertiaryLabel, size = 13.dp, stroke = 2.dp)
+            BenchIcon(Glyph.Close, tint = c.tertiaryLabel, size = 12.dp, stroke = 2.dp)
         }
     }
 }

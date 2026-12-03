@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -212,6 +213,7 @@ private fun PlayerScreen(
     var pageLoaded by remember { mutableStateOf(false) }
     var timedOut by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var generation by remember { mutableStateOf(0) }
     var currentTime by remember { mutableStateOf(0.0) }
     var timeKnown by remember { mutableStateOf(false) }
     val headers = remember { mapOf("Referer" to PlayerActivity.APP_REFERER) }
@@ -277,6 +279,7 @@ private fun PlayerScreen(
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            key(generation) {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
@@ -328,6 +331,19 @@ private fun PlayerScreen(
                                     failed = true
                                 }
                             }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: android.webkit.RenderProcessGoneDetail?,
+                            ): Boolean {
+                                failed = true
+                                pageLoaded = false
+                                webView = null
+                                // Recreate the player once or twice, but never loop forever
+                                // on a device where the WebView renderer keeps dying.
+                                if (generation < 2) generation += 1
+                                return true
+                            }
                         }
                         loadUrl(embedUrl, headers)
                     }.also {
@@ -337,6 +353,7 @@ private fun PlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            }
 
             if (!pageLoaded && !failed && !timedOut && !inPip) {
                 Column(

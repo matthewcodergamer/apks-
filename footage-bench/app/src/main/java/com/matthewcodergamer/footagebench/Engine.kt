@@ -116,6 +116,13 @@ data class SourcePreview(
 
 data class DownloadOutcome(val file: File?, val stdout: String)
 
+/**
+ * YouTube wants a signed-in session before it will hand out the full format
+ * list. The UI catches this and offers the account sheet instead of silently
+ * dropping to a low-quality client.
+ */
+class YouTubeAuthRequiredException(message: String) : IllegalStateException(message)
+
 data class EditRequest(
     val input: File,
     val startSec: Double,
@@ -146,6 +153,7 @@ data class LibrarySnapshot(val videos: List<File>, val folders: List<FolderView>
 object Engine {
     private const val APP_FOLDER = "GTAFootageWorkstation"
     private const val DOWNLOAD_ID = "footagebench-download"
+    private const val COOKIE_FILE = "youtube-cookies.txt"
 
     val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "avi", "m4v", "3gp")
 
@@ -196,6 +204,7 @@ object Engine {
         FFmpeg.getInstance().init(app)
         YoutubeDL.getInstance().init(app)
         paths(app)
+        runCatching { cleanStaleStaging(app) }
 
         // YouTube changes frequently break older extractors. Check the recommended
         // yt-dlp nightly channel at startup; never block app startup if offline.
@@ -222,6 +231,75 @@ object Engine {
     fun downloaderVersion(context: Context): String? =
         runCatching { YoutubeDL.getInstance().version(context) }.getOrNull()
 
+    // ------------------------------------------------------------- YouTube access
+
+    fun cookiesFile(context: Context): File = File(context.filesDir, COOKIE_FILE)
+
+    fun hasCookies(context: Context): Boolean =
+        cookiesFile(context).let { it.isFile && it.length() > 0L }
+
+    fun clearCookies(context: Context) {
+        cookiesFile(context).delete()
+    }
+
+    /** Number of usable Netscape lines in the saved cookie jar. */
+    fun cookieCount(context: Context): Int {
+        val file = cookiesFile(context)
+        if (!file.isFile) return 0
+        return runCatching {
+            file.lineSequence().count { line ->
+                (line.startsWith("#HttpOnly_") || !line.startsWith("#")) &&
+                    line.contains("youtube.com") && line.count { it == '\t' } >= 6
+            }
+        }.getOrDefault(0)
+    }
+
+    /**
+     * Imports a browser-exported Netscape cookies.txt. Only YouTube cookie
+     * lines are kept, and the file stays in the app's private storage.
+     */
+    suspend fun importCookies(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+        val raw = context.contentResolver.openInputStream(uri)?.use { input ->
+            input.bufferedReader().use { it.readText() }
+        } ?: error("Could not read that cookie file")
+        require(raw.length <= 2_000_000) { "That cookie file is too large" }
+        val lines = raw.lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                (line.startsWith("#HttpOnly_") || !line.startsWith("#")) &&
+                    line.contains("youtube.com") && line.count { it == '\t' } >= 6
+            }
+            .distinct()
+            .toList()
+        require(lines.isNotEmpty()) {
+            "No YouTube cookies were found. Export youtube.com cookies as a Netscape cookies.txt file."
+        }
+        cookiesFile(context).writeText(lines.joinToString("\n", postfix = "\n"))
+        "Imported ${lines.size} YouTube cookie${if (lines.size == 1) "" else "s"}"
+    }
+
+    /**
+     * Saves cookies captured by the in-app sign-in WebView. The WebView gives
+     * a Cookie header per site; this turns it into the Netscape file yt-dlp
+     * expects and keeps every entry valid for a year.
+     */
+    fun saveCookieHeader(context: Context, headers: Map<String, String>): Int {
+        val expiry = System.currentTimeMillis() / 1000L + 365L * 24 * 60 * 60
+        val lines = headers.flatMap { (domain, header) ->
+            Util.netscapeCookies(header, domain, expiry).lineSequence().filter { it.isNotBlank() }.toList()
+        }.distinct()
+        if (lines.isEmpty()) return 0
+        cookiesFile(context).writeText(lines.joinToString("\n", postfix = "\n"))
+        return lines.size
+    }
+
+    private fun YoutubeDLRequest.useCookies(context: Context) {
+        val file = cookiesFile(context)
+        if (file.isFile && file.length() > 0L) {
+            addOption("--cookies", file.absolutePath)
+        }
+    }
+
     // ------------------------------------------------------------ link preview
 
     /**
@@ -229,24 +307,42 @@ object Engine {
      * same format list the downloader will choose from, which lets the UI show
      * a thumbnail, duration and a size estimate for the selected section.
      */
-    suspend fun probeSource(url: String): SourcePreview = withContext(Dispatchers.IO) {
+    suspend fun probeSource(context: Context, url: String): SourcePreview = withContext(Dispatchers.IO) {
         check(initialized) { "Engine is still preparing" }
-        val request = YoutubeDLRequest(url.trim()).apply {
+        val clean = url.trim()
+        val request = YoutubeDLRequest(clean).apply {
             addOption("--dump-single-json")
             addOption("--skip-download")
             addOption("--no-playlist")
             addOption("--no-warnings")
-            addOption("--socket-timeout", "15")
-            addOption("--retries", "2")
+            addOption("--socket-timeout", "20")
+            addOption("--retries", "3")
+            useCookies(context)
         }
-        val response = YoutubeDL.getInstance().execute(request)
-        val raw = response.out
+
+        var lastFailure = ""
+        val finished = try {
+            val response = YoutubeDL.getInstance().execute(request)
+            if (response.exitCode != 0) lastFailure = response.out + "\n" + response.err
+            response
+        } catch (t: Throwable) {
+            lastFailure = t.message.orEmpty()
+            null
+        }
+        if (finished == null || finished.exitCode != 0) {
+            if (isYouTube(clean) && isBotCheck(lastFailure)) {
+                throw YouTubeAuthRequiredException(authMessage(context))
+            }
+            throw IllegalStateException(friendlyError(lastFailure, "", finished?.exitCode ?: -1))
+        }
+
+        val raw = finished.out
         val open = raw.indexOf('{')
         val close = raw.lastIndexOf('}')
         if (open < 0 || close <= open) {
-            error("No video details came back for this link")
+            throw IllegalStateException("No video details came back for this link")
         }
-        parseSource(url.trim(), JSONObject(raw.substring(open, close + 1)))
+        parseSource(clean, JSONObject(raw.substring(open, close + 1)))
     }
 
     private fun parseSource(url: String, json: JSONObject): SourcePreview {
@@ -370,7 +466,6 @@ object Engine {
         val p = paths(context)
         downloadCancelled = false
         val destinationDir = if (mode == DownloadMode.AUDIO_ONLY) p.audio else p.sources
-        ensureFreeSpace(destinationDir, expectedBytes)
         // Strip only a real media extension, so a name like "take 2.5" keeps its dot.
         val requested = requestedName.trim().ifBlank { "footage" }
         val requestedExt = requested.substringAfterLast('.', "").lowercase(Locale.US)
@@ -381,49 +476,67 @@ object Engine {
                 requested
             }
         val safeName = Util.slug(requestedBase).ifBlank { "footage" }.take(80)
-        val staging = File(destinationDir, ".download-${System.currentTimeMillis()}-${Thread.currentThread().id}")
-        check(staging.mkdirs()) { "Could not create a temporary download folder" }
+        // A stable staging folder per selection lets a failed long download resume
+        // where it stopped instead of starting again from zero.
+        val signature = Integer.toHexString(
+            "$url|${quality.name}|${mode.name}|${startSec ?: 0.0}|${endSec ?: 0.0}".hashCode(),
+        )
+        val staging = File(destinationDir, ".partial-$signature")
+        val partialBytes = if (staging.isDirectory) {
+            staging.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } else {
+            0L
+        }
+        ensureFreeSpace(destinationDir, expectedBytes, partialBytes)
+        check(staging.isDirectory || staging.mkdirs()) {
+            "Could not create a temporary download folder"
+        }
+        var keepPartial = false
         try {
-            val request = YoutubeDLRequest(url.trim())
-            val selector = when (mode) {
-                DownloadMode.VIDEO_AUDIO -> quality.selector
-                DownloadMode.VIDEO_ONLY -> when (quality) {
-                    Quality.BEST -> "bv"
-                    else -> "bv[height<=${quality.capHeight}]"
+            val request = YoutubeDLRequest(url.trim()).apply {
+                val selector = when (mode) {
+                    DownloadMode.VIDEO_AUDIO -> quality.selector
+                    DownloadMode.VIDEO_ONLY -> when (quality) {
+                        Quality.BEST -> "bv"
+                        else -> "bv[height<=${quality.capHeight}]"
+                    }
+                    DownloadMode.AUDIO_ONLY -> "ba"
                 }
-                DownloadMode.AUDIO_ONLY -> "ba"
-            }
-            request.addOption("-f", selector)
-            if (mode == DownloadMode.VIDEO_AUDIO) {
-                request.addOption("--merge-output-format", "mp4/mkv")
-            } else if (mode == DownloadMode.AUDIO_ONLY) {
-                request.addOption("-x")
-                request.addOption("--audio-format", "mp3")
-                request.addOption("--audio-quality", "0")
-            }
-            request.addOption("-o", File(staging, "$safeName.%(ext)s").absolutePath)
-            request.addOption("--no-playlist")
-            request.addOption("--no-mtime")
-            request.addOption("--write-info-json")
-            request.addOption("--no-simulate")
-            request.addOption("--no-overwrites")
-            request.addOption("--retries", "3")
-            request.addOption("--fragment-retries", "3")
-            request.addOption("--socket-timeout", "25")
-            // One fragment at a time keeps memory and CPU low on 4 GB phones.
-            request.addOption("--concurrent-fragments", "1")
-            request.addOption("--print", "after_move:filepath")
-            if (startSec != null && endSec != null) {
-                request.addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
+                addOption("-f", selector)
+                if (mode == DownloadMode.VIDEO_AUDIO) {
+                    addOption("--merge-output-format", "mp4/mkv")
+                } else if (mode == DownloadMode.AUDIO_ONLY) {
+                    addOption("-x")
+                    addOption("--audio-format", "mp3")
+                    addOption("--audio-quality", "0")
+                }
+                addOption("-o", File(staging, "$safeName.%(ext)s").absolutePath)
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("--write-info-json")
+                addOption("--no-simulate")
+                addOption("--no-overwrites")
+                addOption("--retries", "10")
+                addOption("--fragment-retries", "10")
+                addOption("--socket-timeout", "30")
+                // A few parallel fragments make section and long downloads much
+                // faster without the memory spike of dozens of connections.
+                addOption("--concurrent-fragments", fragmentCount(context).toString())
+                addOption("--print", "after_move:filepath")
+                useCookies(context)
+                if (startSec != null && endSec != null) {
+                    addOption("--download-sections", "*${Util.clock(startSec)}-${Util.clock(endSec)}")
+                }
             }
 
-            val scopeLabel = if (startSec == null) "full video" else "selected section"
-            onLine("Downloading $scopeLabel as ${mode.label.lowercase(Locale.US)}…")
-            val response = try {
-                YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
+            var lastFailure = ""
+            val finished = try {
+                val result = YoutubeDL.getInstance().execute(request, DOWNLOAD_ID) { percent, _, line ->
                     onProgress((percent / 100f).coerceIn(0f, 1f))
                     if (!line.isNullOrBlank()) onLine(line)
                 }
+                if (result.exitCode != 0) lastFailure = result.out + "\n" + result.err
+                result
             } catch (t: Throwable) {
                 val detail = t.message.orEmpty()
                 if (downloadCancelled || detail.contains("cancel", ignoreCase = true) ||
@@ -431,12 +544,17 @@ object Engine {
                 ) {
                     throw IllegalStateException("Download cancelled")
                 }
-                throw IllegalStateException(friendlyError("", detail, -1), t)
+                lastFailure = detail
+                null
             }
+
             if (downloadCancelled) throw IllegalStateException("Download cancelled")
-            if (response.exitCode != 0) {
+            if (finished == null || finished.exitCode != 0) {
+                if (isYouTube(url) && isBotCheck(lastFailure)) {
+                    throw YouTubeAuthRequiredException(authMessage(context))
+                }
                 throw IllegalStateException(
-                    friendlyError(response.out, response.err, response.exitCode),
+                    friendlyError(lastFailure, "", finished?.exitCode ?: -1),
                 )
             }
 
@@ -444,7 +562,7 @@ object Engine {
                 DownloadMode.AUDIO_ONLY -> setOf("mp3", "m4a", "aac", "wav", "opus", "ogg", "flac")
                 else -> VIDEO_EXTS
             }
-            val printed = response.out.lineSequence()
+            val printed = finished.out.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .lastOrNull { candidate ->
@@ -486,9 +604,32 @@ object Engine {
                 }.onFailure { onLine("Metadata sidecar could not be moved: ${it.message}") }
             }
             onProgress(1f)
-            DownloadOutcome(destination, response.out)
+            DownloadOutcome(destination, finished.out)
+        } catch (t: Throwable) {
+            // A cancelled or brand-new failed job has nothing worth keeping.
+            // A failed long download keeps its fragments so the next try resumes.
+            val hasData = staging.listFiles()?.any { it.isFile && it.length() > 0L } == true
+            keepPartial = hasData && !downloadCancelled
+            throw t
         } finally {
-            staging.deleteRecursively()
+            if (!keepPartial) staging.deleteRecursively()
+        }
+    }
+
+    /** Removes abandoned resume folders so they cannot fill the phone forever. */
+    private fun cleanStaleStaging(context: Context) {
+        val cutoff = System.currentTimeMillis() - 21L * 24L * 60L * 60L * 1000L
+        val p = paths(context)
+        listOf(p.sources, p.audio).forEach { dir ->
+            dir.listFiles()?.forEach { folder ->
+                if (folder.isDirectory && folder.name.startsWith(".partial-")) {
+                    val newest = folder.walkTopDown()
+                        .filter { it.isFile }
+                        .maxOfOrNull { it.lastModified() }
+                        ?: folder.lastModified()
+                    if (newest < cutoff) runCatching { folder.deleteRecursively() }
+                }
+            }
         }
     }
 
@@ -497,18 +638,54 @@ object Engine {
         runCatching { YoutubeDL.getInstance().destroyProcessById(DOWNLOAD_ID) }
     }
 
-    private fun ensureFreeSpace(dir: File, expectedBytes: Long?) {
+    private fun isYouTube(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        return "youtube.com" in lower || "youtu.be" in lower
+    }
+
+    private fun authMessage(context: Context): String =
+        if (hasCookies(context)) {
+            "Your YouTube sign-in has expired. Sign in again to keep full-quality downloads working."
+        } else {
+            "YouTube wants a signed-in account for this video. Sign in to YouTube once and Footage Bench will reuse that session for full-quality downloads."
+        }
+
+    /**
+     * More fragments on a capable phone, fewer on a low-RAM one. The old fixed
+     * value of one made long and section downloads needlessly slow.
+     */
+    private fun fragmentCount(context: Context): Int {
+        val manager = context.getSystemService(android.app.ActivityManager::class.java)
+        val info = android.app.ActivityManager.MemoryInfo()
+        manager?.getMemoryInfo(info)
+        val totalGb = info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        return when {
+            manager?.isLowRamDevice == true || totalGb < 2.5 -> 1
+            totalGb < 5.0 -> 3
+            else -> 4
+        }
+    }
+
+    private fun isBotCheck(text: String): Boolean {
+        val lower = text.lowercase(Locale.US)
+        return "not a bot" in lower ||
+            "sign in to confirm" in lower ||
+            "sign in to continue" in lower
+    }
+
+    private fun ensureFreeSpace(dir: File, expectedBytes: Long?, alreadyOnDisk: Long = 0L) {
         val free = dir.usableSpace
         if (free <= 0) return
-        val needed = if (expectedBytes != null && expectedBytes > 0) {
+        val base = if (expectedBytes != null && expectedBytes > 0) {
             (expectedBytes * 1.4).toLong() + 64L * 1024 * 1024
         } else {
             150L * 1024 * 1024
         }
+        val needed = (base - alreadyOnDisk).coerceAtLeast(32L * 1024 * 1024)
         if (free < needed) {
             throw IllegalStateException(
                 "Not enough free storage: ${Util.bytes(free)} available, about " +
-                    "${Util.bytes(needed)} needed. Free some space and try again.",
+                    "${Util.bytes(needed)} more needed. Free some space and try again.",
             )
         }
     }
@@ -521,7 +698,7 @@ object Engine {
             "no space left" in lower || "disk full" in lower ->
                 "Storage is full. Free some space and try again."
             "sign in to confirm" in lower || "not a bot" in lower ->
-                "YouTube asked for a sign-in check. Use the yt-dlp action on Get, then retry."
+                "YouTube asked for a signed-in session. Open the YouTube account card, sign in once, then retry."
             "requested format is not available" in lower ->
                 "That quality is not offered for this video. Pick Best and try again."
             "http error 403" in lower || "403: forbidden" in lower ->
