@@ -240,7 +240,7 @@ class YouTubeLoginActivity : ComponentActivity() {
                                     this@YouTubeLoginActivity.currentUrl = url.orEmpty()
                                     this@YouTubeLoginActivity.pageLoading = false
                                     val cookies = CookieManager.getInstance()
-                                        .getCookie(url) ?: ""
+                                        .getCookie(url.orEmpty()) ?: ""
                                     if (shouldCapture(url.orEmpty(), cookies)) {
                                         view?.postDelayed({ tryCapture() }, 700L)
                                     }
